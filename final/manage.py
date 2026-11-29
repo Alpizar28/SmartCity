@@ -72,6 +72,15 @@ def sha256_file(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def hdfs_sha256(path):
+    # El contenido no pasa por el host ni por el driver. pipefail detecta errores del cat.
+    result = compose('exec', '-T', 'namenode', 'bash', '-o', 'pipefail', '-c',
+                     'hdfs dfs -cat "$1" | sha256sum', 'smartcity-sha256', path).stdout.split()
+    if not result or not re.fullmatch(r'[a-f0-9]{64}', result[0]):
+        raise ValueError('Missing SHA-256 for HDFS content: ' + path)
+    return result[0]
+
+
 def checked_input(generation, filename, contract):
     name = generation_mount_name(generation)
     manifest = json.loads((generation / 'manifest.json').read_text())
@@ -205,16 +214,66 @@ def batch(activity=False, *, analytics=False):
     return report
 
 
+def spark_energy_paths(madrid=None, london=None):
+    paths = {}
+    for key, name, scenario in [('madrid', madrid, 'madrid-monthly'), ('london', london, 'london-half-hour')]:
+        if name is not None:
+            if not SAFE_NAME.fullmatch(name):
+                raise ValueError('Expected an energy generation name, not a path')
+            paths[key] = f'/smartcity/energy/{scenario}/{name}'
+    return paths
+
+
+def check_spark_inputs(generation, madrid=None, london=None):
+    inputs = {'observations': (HDFS_OBSERVATIONS, 'smartcity-analytics-v1')}
+    inputs.update({key: (path + '/energy.jsonl', 'smartcity-energy-v1')
+                   for key, path in spark_energy_paths(madrid, london).items()})
+    result = {}
+    for key, (path, contract) in inputs.items():
+        manifest_text = hdfs('dfs', '-cat', path.rsplit('/', 1)[0] + '/manifest.json')
+        manifest = json.loads(manifest_text)
+        if manifest.get('status') != 'PREPARED' or manifest.get('contract', manifest.get('schema_version')) != contract:
+            raise ValueError('Unexpected HDFS manifest: ' + path)
+        if key == 'observations' and manifest != json.loads((generation / 'manifest.json').read_bytes()):
+            raise ValueError('HDFS manifest differs from the local generation')
+        declared = manifest['output_hashes'][path.rsplit('/', 1)[-1]]
+        actual = hdfs_sha256(path)
+        if actual != declared:
+            raise ValueError(f'HDFS content SHA-256 mismatch: {path}; declared {declared}, actual {actual}')
+        result[key] = {'path': path, 'sha256': actual,
+                       'manifest_sha256': hashlib.sha256(manifest_text.encode('utf-8')).hexdigest()}
+    return {'status': 'PASS', 'inputs': result}
+
+
+def spark_options(generation, output, min_records, madrid=None, london=None, event_log=False):
+    env = {'SMARTCITY_GENERATION_NAME': generation_mount_name(generation),
+           'SMARTCITY_SPARK_OUTPUT_NAME': generation_mount_name(output),
+           'SMARTCITY_MIN_RECORDS': str(min_records)}
+    options = []
+    for key, path in spark_energy_paths(madrid, london).items():
+        options += ['-e', f'SMARTCITY_ENERGY_{key.upper()}=hdfs://namenode:9000{path}']
+    if event_log:
+        options += ['-e', 'SMARTCITY_SPARK_EVENT_LOG=1']
+    return env, options
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['up', 'upload', 'upload-csv', 'upload-energy', 'demo-hdfs',
-                                           'batch', 'batch-activity', 'batch-analytics', 'spark', 'status', 'stop'])
+                                           'batch', 'batch-activity', 'batch-analytics', 'spark', 'spark-check-inputs', 'status', 'stop'])
     parser.add_argument('--generation', type=Path, default=DEFAULT_GENERATION)
     parser.add_argument('--spark-output', type=Path, default=DEFAULT_SPARK_OUTPUT)
     parser.add_argument('--min-records', type=int, default=1_000_000)
     parser.add_argument('--report', type=Path)
     parser.add_argument('--csv-limit', type=int, default=100)
+    parser.add_argument('--energy-madrid', metavar='GENERATION', help='HDFS Madrid monthly generation name')
+    parser.add_argument('--energy-london', metavar='GENERATION', help='HDFS London half-hour generation name')
+    parser.add_argument('--spark-event-log', action='store_true', help='Keep Spark event log in a new sibling directory')
     args = parser.parse_args()
+    if args.action not in ('spark', 'spark-check-inputs') and (args.energy_madrid is not None or args.energy_london is not None):
+        parser.error('Energy options apply only to spark or spark-check-inputs')
+    if args.action != 'spark' and args.spark_event_log:
+        parser.error('--spark-event-log applies only to spark')
     if args.action == 'up':
         compose('up', '-d', 'namenode', 'datanode1', 'datanode2', 'spark-master',
                 'spark-worker1', 'spark-worker2', 'postgres', 'mongo1', 'mongo2',
@@ -238,13 +297,14 @@ def main():
         result = demo_hdfs()
     elif args.action in ('batch', 'batch-activity', 'batch-analytics'):
         result = batch(activity=args.action == 'batch-activity', analytics=args.action == 'batch-analytics')
+    elif args.action == 'spark-check-inputs':
+        result = check_spark_inputs(args.generation, args.energy_madrid, args.energy_london)
     else:
         if args.min_records < 1:
             parser.error('--min-records must be at least 1')
-        process = compose('run', '--rm', '--use-aliases', 'spark-driver', timeout=2400, extra_env={
-            'SMARTCITY_GENERATION_NAME': generation_mount_name(args.generation),
-            'SMARTCITY_SPARK_OUTPUT_NAME': generation_mount_name(args.spark_output),
-            'SMARTCITY_MIN_RECORDS': str(args.min_records)})
+        env, options = spark_options(args.generation, args.spark_output, args.min_records,
+                                     args.energy_madrid, args.energy_london, args.spark_event_log)
+        process = compose('run', '--rm', '--use-aliases', *options, 'spark-driver', timeout=2400, extra_env=env)
         result = {'status': 'EXECUTED', 'stdout': process.stdout, 'stderr': process.stderr}
     result['finished_at_utc'] = datetime.now(timezone.utc).isoformat()
     with args.report.open('x') as stream:
