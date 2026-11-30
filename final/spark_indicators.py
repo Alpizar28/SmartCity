@@ -190,9 +190,14 @@ def consolidated(spark, frames):
         ('monthly_energy_peak', 'Madrid', 'MAD-ENERGY', 'month', 'energy_madrid_monthly', 'period_month', F.max('total_kwh'), 'Peak monthly total among selected buildings; period bounds refer to search'),
         ('hourly_energy_peak', 'London', 'LON-ENERGY', 'hour', 'energy_london_hourly', 'hour_start_label', F.max('total_kwh'), 'Observed household cohort may vary; period bounds refer to search')]:
         indicator(name, 'energy', source, city, 'kWh', grain, 'derived_from_observed', product, limit, get(product, formula, period))
+    for name, category, source, city, unit, product, limit in [
+        ('mean_co2', 'environment', 'NOAA-MLO', 'Mauna Loa', 'ppm', 'environment_co2_monthly',
+         'Mean of published valid months, equal month weights; baseline observatory, not urban Madrid'),
+        ('mean_travel_time', 'mobility', 'CHI-TAXI', 'Chicago', 'min', 'mobility_travel_daily',
+         'Reported taxis within Chicago, selected two-hour window; not all mobility')]:
+        indicator(name, category, source, city, unit, 'generation', 'derived_from_observed', product, limit,
+                  get(product, F.try_divide(F.sum('total_value'), F.sum('count')), 'period'))
     for name, category, source, unit, limit in [
-        ('mean_co2', 'environment', 'unavailable', 'ppm', 'No validated observed source'),
-        ('mean_travel_time', 'mobility', 'unavailable', 'min', 'No validated journeys or segment lengths'),
         ('madrid_hourly_energy', 'energy', 'MAD-ENERGY', 'kWh', 'Madrid input is monthly'),
         ('observed_accidents', 'mobility', 'MAD-CRASH', 'incidents', 'Available separately through MongoDB MG08, not Spark')]:
         indicator(name, category, source, 'Madrid', unit, 'not_applicable', 'not_available', None, limit)

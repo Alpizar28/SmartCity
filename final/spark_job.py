@@ -15,10 +15,11 @@ import time
 from pyspark.sql import SparkSession, Window, functions as F, types as T
 
 if __package__:
-    from final import spark_energy, spark_indicators as indicators
+    from final import spark_energy, spark_indicators as indicators, supplement
 else:  # spark-submit ejecuta el archivo desde el mount /jobs.
     import spark_energy
     import spark_indicators as indicators
+    import supplement
 
 
 # Esquema fijo: Spark no infiere los tipos.
@@ -108,7 +109,8 @@ def historical_pairs(air):
 
 
 # Exige el mínimo de registros y no reescribe una carpeta de salida existente.
-def run(input_path, manifest_path, output, master=None, min_records=1_000_000, energy_dirs=None, event_log=False):
+def run(input_path, manifest_path, output, master=None, min_records=1_000_000, energy_dirs=None, event_log=False,
+        supplement_dir=None):
     if output.exists():
         raise ValueError('Use a new output directory; previous evidence is immutable')
     manifest = json.loads(manifest_path.read_text())
@@ -157,6 +159,10 @@ def run(input_path, manifest_path, output, master=None, min_records=1_000_000, e
         for scenario, directory in (energy_dirs or {}).items():
             extra, energy[scenario] = spark_energy.read_energy(spark, directory, scenario)
             frames.update(extra)
+        supplement_info = None
+        if supplement_dir is not None:
+            extra, supplement_info = supplement.products(spark, supplement_dir)
+            frames.update(extra)
         output.mkdir(parents=True)
         result = {}
         saved_frames = {}
@@ -191,7 +197,7 @@ def run(input_path, manifest_path, output, master=None, min_records=1_000_000, e
         academic = min_records >= 1_000_000 and count >= 1_000_000
         limits = ['Single-host demonstration, not multi-machine resilience',
             'Events are demo intensity >2000 veh/h; anomaly baseline uses full historical input',
-            'No official alerts, CO2 or journey times; sensor identity is not inferred',
+            'No official alerts or inferred sensor identities; supplement scenarios do not represent Madrid',
             'Interannual comparison uses exactly paired channel/month/day/H-slot observations',
             'Air district unknown; geospatial inventory has unverified historical validity']
         if not academic:
@@ -204,10 +210,11 @@ def run(input_path, manifest_path, output, master=None, min_records=1_000_000, e
             'input_manifest_sha256': hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
             'code_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             'module_sha256': {Path(m.__file__).name: hashlib.sha256(Path(m.__file__).read_bytes()).hexdigest()
-                              for m in (indicators, spark_energy)},
+                              for m in (indicators, spark_energy, supplement)},
             'input_records': count, 'unique_ids': unique, 'input_partitions': df.rdd.getNumPartitions(),
             'executor_memory_status': executors, 'independent_reference_verified': True,
             'products': result, 'categories': categories, 'elapsed_seconds': time.perf_counter() - started,
+            'supplement': supplement_info,
             'energy': {name: ({'status': 'verified', **energy[name]} if name in energy else {'status': 'not_requested'})
                        for name in ('madrid', 'london')},
             'event_log_directory': event_directory.name if event_directory else None,
@@ -230,8 +237,9 @@ if __name__ == '__main__':
                         help='Academic runs keep the default of 1000000. Lower it only for a labeled sample.')
     parser.add_argument('--energy-madrid', default=os.environ.get('SMARTCITY_ENERGY_MADRID'))
     parser.add_argument('--energy-london', default=os.environ.get('SMARTCITY_ENERGY_LONDON'))
+    parser.add_argument('--supplement', type=Path, default=os.environ.get('SMARTCITY_SUPPLEMENT'))
     parser.add_argument('--event-log', action='store_true', default=os.environ.get('SMARTCITY_SPARK_EVENT_LOG') == '1')
     args = parser.parse_args()
     energy_dirs = {key: value for key, value in [('madrid', args.energy_madrid), ('london', args.energy_london)] if value}
     print(json.dumps(run(args.input, args.manifest, args.output, args.master, args.min_records, energy_dirs,
-                         args.event_log), indent=2))
+                         args.event_log, args.supplement), indent=2))

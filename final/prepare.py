@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import hashlib
 import io
 import json
+import math
 from pathlib import Path
 import sqlite3
 import sys
@@ -25,6 +26,10 @@ AIR_RAW = 'raw/MAD-AIR-file.attempt1.bin'
 METEO_RAW = 'raw/MAD-METEO-file.attempt1.bin'
 METEO_UNITS = {'83': 'degC', '86': 'percent'}
 METEO_URL = 'https://datos.madrid.es/dataset/300352-0-meteorologicos-horarios'
+TRAFFIC_GEO_URL = ('https://datos.madrid.es/dataset/202468-0-intensidad-trafico/resource/'
+                   '202468-182-intensidad-trafico-zip')
+TRAFFIC_GEO_SHA = '589389d6406ea7fa5a071a9239bdf2e6ef388d7db3e18dd4d8057ac7043ff983'
+TRAFFIC_GEO_MONTH = '2025-01'
 
 
 # Falla si el archivo ya existe.
@@ -35,7 +40,7 @@ def seal(path, data):
 
 
 # Aplana al contrato analítico. En tráfico copia velocidad, ocupación y carga si son válidas.
-def flatten(doc, catalogs, source_day):
+def flatten(doc, catalogs, source_day, traffic_locations=None):
     station = catalogs['stations'][doc['station_id']]
     row = {'_id': doc['measurement_id'], 'channel_id': doc['channel_id'],
            'station_id': doc['station_id'], 'station_name': station.get('name'),
@@ -53,6 +58,11 @@ def flatten(doc, catalogs, source_day):
            'element_type': doc.get('element_type'), 'speed_kmh': None,
            'occupancy_percent': None, 'load_index': None, 'demo_event': False}
     if doc['source_id'] == 'MAD-TRAFFIC':
+        if traffic_locations and source_day[:7] == TRAFFIC_GEO_MONTH:
+            point = traffic_locations.get(doc['station_id'])
+            if point and point[2] == doc.get('element_type'):
+                row.update(longitude=point[0], latitude=point[1], coordinate_crs='EPSG:4326',
+                           historical_location_verified=True)
         measurements = doc['measurements']
         for original, target in (('vmed', 'speed_kmh'), ('ocupacion', 'occupancy_percent'),
                                  ('carga', 'load_index')):
@@ -120,7 +130,39 @@ def air_documents(stream, sha, catalogs, units):
     return hourly_documents(stream, sha, catalogs, units, 'MAD-AIR', AIR_RAW)
 
 
-def prepare(archive_path, v2, output, *, include_meteo=False):
+def traffic_geography(path):
+    if digest(path) != TRAFFIC_GEO_SHA:
+        raise ValueError('Unexpected January 2025 municipal traffic ZIP')
+    from pyproj import CRS, Transformer
+    import shapefile
+
+    stem = 'pmed_ubicacion_01-2025.'
+    with zipfile.ZipFile(path) as archive:
+        crs = CRS.from_wkt(archive.read(stem + 'prj').decode('ascii'))
+        base_crs = crs.source_crs if crs.is_bound else crs
+        if base_crs.to_epsg() != 25830:
+            raise ValueError('Unexpected traffic geometry CRS')
+        project = Transformer.from_crs(base_crs, 'EPSG:4326', always_xy=True)
+        parts = {kind: io.BytesIO(archive.read(stem + kind)) for kind in ('shp', 'shx', 'dbf')}
+        locations = {}
+        with shapefile.Reader(**parts, encoding='utf-8') as shapes:
+            for item in shapes.iterShapeRecords():
+                code, kind = item.record['ID'], item.record['TIPO_ELEM']
+                if kind not in ('M30', 'URB'):
+                    continue
+                key = stable_id('station', 'MAD-TRAFFIC', str(code))
+                x, y = item.record['UTM_X'], item.record['UTM_Y']
+                xmin, ymin, xmax, ymax = item.shape.bbox
+                if code <= 0 or key in locations or not (xmin <= x <= xmax and ymin <= y <= ymax):
+                    raise ValueError('Unexpected January 2025 traffic point')
+                lon, lat = project.transform(x, y, errcheck=True)
+                if not (math.isfinite(lon) and math.isfinite(lat) and -180 <= lon <= 180 and -90 <= lat <= 90):
+                    raise ValueError('Invalid projected January 2025 traffic point')
+                locations[key] = lon, lat, kind
+    return locations
+
+
+def prepare(archive_path, v2, output, *, include_meteo=False, traffic_geo=None):
     if output.exists():
         raise ValueError('Output must be NEW: existing generations are never overwritten')
     preparation = json.loads((v2 / 'preparation.json').read_text())
@@ -128,6 +170,9 @@ def prepare(archive_path, v2, output, *, include_meteo=False):
         if digest(v2 / name) != preparation['output_hashes'][name]:
             raise ValueError('Changed v2 input: ' + name)
     catalogs = json.loads((v2 / 'catalogs.json').read_text())
+    locations = traffic_geography(traffic_geo) if traffic_geo is not None else None
+    geo_records = 0
+    geo_stations = set()
     dictionary = ROOT / 'research/datasets/results/phase3/madrid_dictionary_provenance.json'
     units = json.loads(dictionary.read_text())['unit_codes_extracted']
     raw_sha = preparation['source_hashes'][AIR_RAW]
@@ -153,7 +198,8 @@ def prepare(archive_path, v2, output, *, include_meteo=False):
                            f'time TEXT NOT NULL, hash TEXT NOT NULL{payload_column}, UNIQUE(channel,time))')
 
             def emit(doc, day, *, deduplicate=False):
-                row = flatten(doc, catalogs, day)
+                nonlocal geo_records
+                row = flatten(doc, catalogs, day, locations)
                 identity = row['_id'], row['channel_id'], row['observed_at']
                 if deduplicate:
                     previous = ledger.execute('SELECT id, payload_hash FROM records WHERE id=? OR (channel=? AND time=?)',
@@ -169,6 +215,9 @@ def prepare(archive_path, v2, output, *, include_meteo=False):
                     ledger.execute('INSERT INTO records (id,channel,time,hash) VALUES (?,?,?,?)',
                                    (*identity, row['record_hash']))
                 accepted.write(canonical(row) + '\n')
+                if row['historical_location_verified']:
+                    geo_records += 1
+                    geo_stations.add(row['station_id'])
                 counts[row['source_id'] + ':' + str(row['source_year'])] += 1
                 ref = references.setdefault(row['measurement_type'], {'count': 0, 'sum': 0.0,
                     'min': row['value'], 'max': row['value'], 'unit': row['unit']})
@@ -245,6 +294,13 @@ def prepare(archive_path, v2, output, *, include_meteo=False):
                    'Air has no district mapping', 'Traffic only January 2025 id%20==0',
                    'Events intensity >2000 veh/h are demo, not official alerts',
                    'Analytics projection is not the full madrid-draft-v2 DTO']}
+    if locations is not None:
+        manifest['input_hashes']['traffic_geography'] = TRAFFIC_GEO_SHA
+        manifest['traffic_geography'] = {'source_url': TRAFFIC_GEO_URL, 'license': 'CC BY 4.0',
+            'period_month': TRAFFIC_GEO_MONTH, 'input_crs': 'EPSG:25830', 'output_crs': 'EPSG:4326',
+            'eligible_points': len(locations), 'matched_stations': len(geo_stations), 'matched_records': geo_records,
+            'limitation': 'Municipal monthly snapshot, not proof of day-by-day position; no district reassignment'}
+        manifest['limits'][0] = 'Historical geography verified only for matched January 2025 traffic points'
     if include_meteo:
         meteo_count = sum(value for key, value in counts.items() if key.startswith('MAD-METEO:'))
         if not meteo_count or meteo_count + sum(meteo_rejects.values()) != meteo_examined:
@@ -269,5 +325,7 @@ if __name__ == '__main__':
     parser.add_argument('--v2', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--include-meteo', action='store_true', help='Include temperature and relative humidity')
+    parser.add_argument('--traffic-geo', type=Path, help='Official January 2025 traffic shapefile ZIP')
     args = parser.parse_args()
-    print(json.dumps(prepare(args.archive, args.v2, args.output, include_meteo=args.include_meteo), indent=2))
+    print(json.dumps(prepare(args.archive, args.v2, args.output, include_meteo=args.include_meteo,
+                             traffic_geo=args.traffic_geo), indent=2))

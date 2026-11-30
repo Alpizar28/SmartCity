@@ -11,9 +11,22 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from final import manage
+from final import manage, supplement
 from final.verify_spark import energy_reference, temperature_reference
 import test_prepare_datasets
+
+
+def sample_supplement(root):
+    mlo, taxi = root / 'mlo.txt', root / 'taxi.csv'
+    mlo.write_text('# value:units : micromol mol-1\nsite_code datetime value nvalue qcflag\n'
+                   'MLO 2024-01-01T00:00:00Z 410 3 ...\nMLO 2024-02-01T00:00:00Z -999.99 0 *..\n'
+                   'MLO 2024-02-30T00:00:00Z 420 2 ...\n')
+    taxi.write_text('trip_id,trip_seconds,trip_start_timestamp,pickup_community_area,dropoff_community_area\n' +
+                    ''.join(f'{i:040x},{seconds},2024-01-15T12:00:00.000,1,{area}\n' for i, seconds, area in
+                            [(1, 600, 2), (2, 1200, 3), (1, 600, 2), (3, 0, 2), (4, '', 2), (5, 60, '')]))
+    directory = root / 'supplement'
+    supplement.prepare(mlo, taxi, directory)
+    return directory
 
 
 class SparkLocalContracts(unittest.TestCase):
@@ -27,6 +40,8 @@ class SparkLocalContracts(unittest.TestCase):
             self.assertEqual(opts, ['-e', 'SMARTCITY_ENERGY_MADRID=hdfs://namenode:9000/smartcity/energy/madrid-monthly/m',
                                     '-e', 'SMARTCITY_ENERGY_LONDON=hdfs://namenode:9000/smartcity/energy/london-half-hour/l',
                                     '-e', 'SMARTCITY_SPARK_EVENT_LOG=1'])
+            self.assertEqual(manage.spark_options(root / 'final', root / 'out', 5, supplement=root / 'extras')[1],
+                             ['-e', 'SMARTCITY_SUPPLEMENT=/outputs/extras'])
             with self.assertRaisesRegex(ValueError, 'generation name'):
                 manage.spark_options(root / 'final', root / 'out', 5, '../unexpected')
 
@@ -40,6 +55,19 @@ class SparkLocalContracts(unittest.TestCase):
         for wrong in (hadoop.replace('\t3\t', '\t2\t'), hadoop.replace('\t10\n', '\t6.25\n'), hadoop + hadoop):
             with self.assertRaises(ValueError):
                 temperature_reference(reference, rows, wrong)
+
+    def test_supplement_rejects_bad_trips_concentration_and_changed_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            directory = sample_supplement(root)
+            rows, info = supplement.read_sealed(directory)
+            self.assertEqual(sorted(row['value'] for row in rows), [10., 20., 410.])
+            self.assertEqual(info['sources']['CHI-TAXI']['omitted'], {'invalid_or_outside_selection': 3, 'duplicate': 1})
+            self.assertEqual(info['sources']['NOAA-MLO']['omitted'], {'invalid_or_outside_selection': 2})
+            with (directory / 'supplement.jsonl').open('a') as stream:
+                stream.write('\n')
+            with self.assertRaisesRegex(ValueError, 'Invalid supplement seal'):
+                supplement.read_sealed(directory)
 
     def test_python_syntax(self):
         for path in ('final/spark_job.py', 'final/spark_indicators.py', 'final/spark_energy.py', 'final/verify_spark.py'):
@@ -254,11 +282,23 @@ class SparkEngineTests(unittest.TestCase):
         self.addCleanup(fixture.doCleanups)
         archive, v2 = fixture.observations()
         generation, output = fixture.root / 'generation', fixture.root / 'spark-output'
-        test_prepare_datasets.obs.prepare(archive, v2, generation, include_meteo=True)
+        preparer = test_prepare_datasets.obs
+        key = preparer.stable_id('station', 'MAD-TRAFFIC', '4')
+        with patch.object(preparer, 'traffic_geography', return_value={key: (-3.7, 40.4, 'M30')}):
+            preparer.prepare(archive, v2, generation, include_meteo=True, traffic_geo=fixture.root / 'source.zip')
+        directory = sample_supplement(fixture.root)
         subprocess.run([sys.executable, '-B', '-m', 'final.spark_job', '--input', str(generation / 'observations.jsonl'),
                         '--manifest', str(generation / 'manifest.json'), '--output', str(output), '--master', 'local[2]',
-                        '--min-records', '4'], check=True, timeout=300,
+                        '--min-records', '4', '--supplement', str(directory)], check=True, timeout=300,
                        env={**os.environ, 'SPARK_LOCAL_DIRS': str(fixture.root), 'SPARK_LOCAL_IP': '127.0.0.1'})
-        result = verify_products(generation, output)
+        result = verify_products(generation, output, supplement_dir=directory)
         self.assertEqual((result['run_status'], result['input_records'], result['temperature']),
                          ('PASS_SAMPLE', 4, 'manifest_spark'))
+        self.assertEqual(result['supplement']['count'], 3)
+        import pyarrow.parquet as pq
+
+        kpis = {r['indicator']: r for r in pq.read_table(output / 'SP10_indicators').to_pylist()}
+        self.assertEqual((kpis['mean_co2']['value'], kpis['mean_travel_time']['value']), (410., 15.))
+        point, = pq.read_table(output / 'station_geography_monthly').to_pylist()
+        self.assertEqual((point['map_ready'], point['location_status'], point['source_id']),
+                         (True, 'historical_verified', 'MAD-TRAFFIC'))

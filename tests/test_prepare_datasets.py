@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 from final import batch, prepare as obs, prepare_energy as energy
@@ -159,3 +160,18 @@ class PreparationTests(unittest.TestCase):
         self.assertTrue(all(r['city'] == 'London' and r['zone_id'] is None and r['unit'] == 'kWh'
                             and r['hour_start_label'] == '2013-01-01T00:00:00' for r in records))
         self.assertAlmostEqual(sum(r['value'] for r in records), 0.7)
+    def test_traffic_geography_applies_only_to_matching_network_type_and_month(self):
+        archive, v2 = self.observations()
+        key = obs.stable_id('station', 'MAD-TRAFFIC', '4')
+        generation = self.root / 'geography'
+        with patch.object(obs, 'traffic_geography', return_value={key: (-3.7, 40.4, 'M30')}):
+            meta = obs.prepare(archive, v2, generation, include_meteo=True, traffic_geo=self.root / 'source.zip')
+        rows = [json.loads(line) for line in (generation / 'observations.jsonl').read_text().splitlines()]
+        certified = [row for row in rows if row['historical_location_verified']]
+        self.assertEqual([(row['source_id'], row['longitude'], row['latitude'], row['coordinate_crs'])
+                          for row in certified], [('MAD-TRAFFIC', -3.7, 40.4, 'EPSG:4326')])
+        self.assertEqual(meta['traffic_geography']['matched_records'], 1)
+        doc = json.loads((v2 / 'accepted.extjsonl').read_text().splitlines()[-1])
+        catalogs = json.loads((v2 / 'catalogs.json').read_text())
+        for day, kind in [('2025-02-01', 'M30'), ('2025-01-01', 'URB')]:
+            self.assertFalse(obs.flatten(doc, catalogs, day, {key: (-3.7, 40.4, kind)})['historical_location_verified'])

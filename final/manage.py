@@ -245,7 +245,7 @@ def check_spark_inputs(generation, madrid=None, london=None):
     return {'status': 'PASS', 'inputs': result}
 
 
-def spark_options(generation, output, min_records, madrid=None, london=None, event_log=False):
+def spark_options(generation, output, min_records, madrid=None, london=None, event_log=False, supplement=None):
     env = {'SMARTCITY_GENERATION_NAME': generation_mount_name(generation),
            'SMARTCITY_SPARK_OUTPUT_NAME': generation_mount_name(output),
            'SMARTCITY_MIN_RECORDS': str(min_records)}
@@ -254,6 +254,8 @@ def spark_options(generation, output, min_records, madrid=None, london=None, eve
         options += ['-e', f'SMARTCITY_ENERGY_{key.upper()}=hdfs://namenode:9000{path}']
     if event_log:
         options += ['-e', 'SMARTCITY_SPARK_EVENT_LOG=1']
+    if supplement is not None:
+        options += ['-e', 'SMARTCITY_SUPPLEMENT=/outputs/' + generation_mount_name(supplement)]
     return env, options
 
 
@@ -269,11 +271,14 @@ def main():
     parser.add_argument('--energy-madrid', metavar='GENERATION', help='HDFS Madrid monthly generation name')
     parser.add_argument('--energy-london', metavar='GENERATION', help='HDFS London half-hour generation name')
     parser.add_argument('--spark-event-log', action='store_true', help='Keep Spark event log in a new sibling directory')
+    parser.add_argument('--supplement', type=Path, help='Local sealed generation directly under data/')
     args = parser.parse_args()
     if args.action not in ('spark', 'spark-check-inputs') and (args.energy_madrid is not None or args.energy_london is not None):
         parser.error('Energy options apply only to spark or spark-check-inputs')
     if args.action != 'spark' and args.spark_event_log:
         parser.error('--spark-event-log applies only to spark')
+    if args.action != 'spark' and args.supplement is not None:
+        parser.error('--supplement applies only to spark')
     if args.action == 'up':
         compose('up', '-d', 'namenode', 'datanode1', 'datanode2', 'spark-master',
                 'spark-worker1', 'spark-worker2', 'postgres', 'mongo1', 'mongo2',
@@ -303,7 +308,7 @@ def main():
         if args.min_records < 1:
             parser.error('--min-records must be at least 1')
         env, options = spark_options(args.generation, args.spark_output, args.min_records,
-                                     args.energy_madrid, args.energy_london, args.spark_event_log)
+                                     args.energy_madrid, args.energy_london, args.spark_event_log, args.supplement)
         process = compose('run', '--rm', '--use-aliases', *options, 'spark-driver', timeout=2400, extra_env=env)
         result = {'status': 'EXECUTED', 'stdout': process.stdout, 'stderr': process.stderr}
     result['finished_at_utc'] = datetime.now(timezone.utc).isoformat()

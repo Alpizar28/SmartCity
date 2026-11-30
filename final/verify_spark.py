@@ -7,6 +7,8 @@ import math
 from pathlib import Path
 import re
 
+from final import supplement
+
 
 def temperature_reference(reference, spark_rows, hadoop_tsv=None):
     expected = reference.get('MAD-METEO:83')
@@ -82,8 +84,44 @@ def energy_reference(directory, scenario, info):
     return expected
 
 
+def verify_supplement(directory, output, expected, indicators):
+    import pyarrow.parquet as pq
+
+    rows, info = supplement.read_sealed(directory)
+    if info != expected:
+        raise ValueError('Supplement generation mismatch')
+    kpis = {'NOAA-MLO': 'mean_co2', 'CHI-TAXI': 'mean_travel_time'}
+    for source, (product, city, unit, grain, _, _) in supplement.SOURCES.items():
+        groups = {}
+        for row in rows:
+            if row['source_id'] == source:
+                groups.setdefault((row['period'], row['route']), []).append(row['value'])
+        actual = pq.read_table(output / product).to_pylist()
+        if len(actual) != len(groups):
+            raise ValueError('Supplement aggregate coverage mismatch: ' + product)
+        total, count = 0., 0
+        periods = [key[0] for key in groups]
+        for row in actual:
+            values = groups.pop((row['period'], row['route']), [])
+            subtotal = math.fsum(values)
+            if (not values or row['count'] != len(values)
+                    or (row['source_id'], row['city'], row['unit'], row['granularity'], row['data_origin'])
+                    != (source, city, unit, grain, 'derived_from_observed')
+                    or not math.isclose(row['total_value'], subtotal)
+                    or not math.isclose(row['mean'], subtotal / len(values))):
+                raise ValueError('Supplement aggregate mismatch: ' + product)
+            total += subtotal
+            count += len(values)
+        kpi = indicators[kpis[source]]
+        if ((kpi['city'], kpi['source_id'], kpi['unit'], kpi['product'], kpi['period_start'], kpi['period_end'])
+                != (city, source, unit, product, min(periods), max(periods)) or kpi['status'] != 'available'
+                or not math.isclose(kpi['value'], total / count)):
+            raise ValueError('SP10 supplement mismatch: ' + product)
+    return {'status': 'independent_jsonl_and_parquet_reconciled', 'count': info['count']}
+
+
 def verify_products(generation, output, hadoop_report=None, hadoop_tsv=None, *, verify_hadoop_hdfs=False,
-                    energy_dirs=None):
+                    energy_dirs=None, supplement_dir=None):
     import pyarrow.parquet as pq
 
     manifest_file = generation / 'manifest.json'
@@ -95,7 +133,7 @@ def verify_products(generation, output, hadoop_report=None, hadoop_tsv=None, *, 
         raise ValueError('Spark generation does not match the manifest')
     if summary['code_sha256'] != hashlib.sha256(Path(__file__).with_name('spark_job.py').read_bytes()).hexdigest():
         raise ValueError('Spark job changed since execution')
-    for name in ('spark_indicators.py', 'spark_energy.py'):
+    for name in ('spark_indicators.py', 'spark_energy.py', 'supplement.py'):
         if summary['module_sha256'][name] != hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest():
             raise ValueError('Spark module changed since execution: ' + name)
     if (hadoop_report is None) != (hadoop_tsv is None):
@@ -123,12 +161,17 @@ def verify_products(generation, output, hadoop_report=None, hadoop_tsv=None, *, 
               'temperature': temperature_reference(manifest['reference_by_measurement'], temp, hadoop_tsv),
               'hadoop_tsv_integrity': ('hdfs_bytes_verified' if verify_hadoop_hdfs else
                                        'external_not_verified' if hadoop_tsv is not None else 'not_requested')}
-    indicators = pq.read_table(output / 'SP10_indicators', columns=['indicator', 'status', 'value']).to_pylist()
+    indicators = pq.read_table(output / 'SP10_indicators').to_pylist()
     if (not indicators or len(indicators) != summary['products']['SP10_indicators']['rows']
             or len({row['indicator'] for row in indicators}) != len(indicators) or any(
                 not ((row['status'] == 'available' and row['value'] is not None and math.isfinite(row['value']))
                      or (row['status'] == 'not_available' and row['value'] is None)) for row in indicators)):
         raise ValueError('Invalid SP10 indicators')
+    if supplement_dir is not None:
+        result['supplement'] = verify_supplement(supplement_dir, output, summary.get('supplement'),
+                                                 {row['indicator']: row for row in indicators})
+    elif summary.get('supplement') is not None:
+        result['supplement'] = {'status': 'reference_not_supplied'}
     for name, info in summary['energy'].items():
         if info['status'] == 'not_requested':
             if name in (energy_dirs or {}):
@@ -161,7 +204,9 @@ if __name__ == '__main__':
     parser.add_argument('--verify-hadoop-hdfs', action='store_true')
     parser.add_argument('--energy-madrid', type=Path, help='Local sealed energy generation directory')
     parser.add_argument('--energy-london', type=Path, help='Local sealed energy generation directory')
+    parser.add_argument('--supplement', type=Path, help='Local sealed supplementary generation')
     args = parser.parse_args()
     energy = {name: path for name, path in [('madrid', args.energy_madrid), ('london', args.energy_london)] if path}
     print(json.dumps(verify_products(args.generation, args.spark_output, args.hadoop_report, args.hadoop_tsv,
-                                     verify_hadoop_hdfs=args.verify_hadoop_hdfs, energy_dirs=energy), indent=2))
+                                     verify_hadoop_hdfs=args.verify_hadoop_hdfs, energy_dirs=energy,
+                                     supplement_dir=args.supplement), indent=2))
