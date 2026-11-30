@@ -211,6 +211,23 @@ class SparkEngineTests(unittest.TestCase):
         self.assertAlmostEqual(row.total_kwh, .7)
         self.assertEqual((row.households, row.peak_rank), (1, 1))
 
+    def test_read_energy_multiline_manifest(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)
+            row = self.energy_row('madrid', 10., _id='fixture', building_id=1, period_month='2021-01',
+                                  meter_label='total', schema_version='smartcity-energy-v1', source_version='a' * 64)
+            content = (json.dumps(row) + '\n').encode()
+            (path / 'energy.jsonl').write_bytes(content)
+            manifest = {key: row[key] for key in ('schema_version', 'source_id', 'city', 'granularity',
+                                                  'data_origin', 'unit', 'source_version')}
+            manifest.update(status='PREPARED', count=1, coverage=['2021-01', '2021-01'],
+                            output_hashes={'energy.jsonl': hashlib.sha256(content).hexdigest()})
+            raw = (json.dumps(manifest, indent=2) + '\n').encode()
+            (path / 'manifest.json').write_bytes(raw)
+            _, report = self.energy.read_energy(self.spark, str(path), 'madrid')
+            self.assertEqual((report['rows'], report['input_kwh']), (1, 10.))
+            self.assertEqual(report['manifest_sha256'], hashlib.sha256(raw).hexdigest())
+
     def test_correlation_and_historical_multiplicity(self):
         rows = []
         for hour, no2, ozone in [(1, 1., 2.), (2, 2., 4.), (3, 3., 6.)]:

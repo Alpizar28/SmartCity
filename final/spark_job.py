@@ -131,7 +131,7 @@ def run(input_path, manifest_path, output, master=None, min_records=1_000_000, e
     try:
         if input_path.startswith('hdfs://'):
             remote_manifest = input_path.rsplit('/', 1)[0] + '/manifest.json'
-            sealed = spark.read.option('wholetext', True).text(remote_manifest).take(2)
+            sealed = spark.read.text(remote_manifest, wholetext=True).take(2)
             if len(sealed) != 1 or json.loads(sealed[0]['value']) != manifest:
                 raise ValueError('HDFS and local observation manifests differ')
         df = spark.read.schema(schema()).option('mode', 'FAILFAST').json(input_path).cache()

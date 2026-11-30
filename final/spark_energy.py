@@ -81,7 +81,7 @@ def read_energy(spark, directory, scenario):
     expected = dict(schema_version='smartcity-energy-v1', source_id=source, city=city,
                     granularity=grain, data_origin='observed', unit='kWh')
     try:
-        content = spark.read.option('wholetext', True).text(directory + '/manifest.json').take(2)
+        content = spark.read.text(directory + '/manifest.json', wholetext=True).take(2)
         if len(content) != 1:
             raise ValueError('Expected one manifest')
         manifest = json.loads(content[0]['value'])
