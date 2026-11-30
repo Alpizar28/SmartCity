@@ -64,6 +64,7 @@ SPARK_VIEWS = {
     ('spark_anomalies', ''): ('Detección de anomalías', 'SP07_anomalies'),
     ('spark_categories', ''): ('Agrupamiento por categorías', 'SP08_categories'),
     ('spark_comparison', ''): ('Comparación entre 2025 y 2026', 'SP09_comparison'),
+    ('spark_stations', ''): ('Estaciones con más lecturas', 'SP10_stations'),
     ('spark_consolidated', ''): ('Dashboard analítico', 'SP03_daily'),
 }
 DAILY_COLUMNS = ['source_day', 'measurement_type', 'unit', 'zone_id', 'count', 'total_value']
@@ -681,6 +682,11 @@ def show_spark_analysis(selection):
             rows = [(f'{row.station_name or row.channel_id} · {option_label((row.measurement_type, row.unit))}',
                      row.count) for row in top.itertuples(index=False)]
             st.caption('Los 15 canales con más lecturas.')
+        elif kind == 'spark_stations':
+            top = data.sort_values(['count', 'station_id'], ascending=[False, True]).head(15)
+            rows = [(f'{row.station_name or row.station_id} · {row.source_id}', row.count)
+                    for row in top.itertuples(index=False)]
+            st.caption('Las 15 estaciones con más lecturas.')
         else:
             if kind == 'spark_anomalies':
                 years = sorted(data['source_year'].unique(), reverse=True)
@@ -843,7 +849,7 @@ def show_tech_kpis(engine, daily):
 
 KPI_CATALOG = {
     'Movilidad': [
-        ('Vehículos detectados', 'Spark'),
+        ('Lecturas de tráfico', 'Spark'),
         ('Velocidad promedio', 'Spark'),
         ('Congestión promedio', 'Spark'),
         ('Accidentes/incidentes', 'MongoDB'),
@@ -854,7 +860,7 @@ KPI_CATALOG = {
         ('PM2.5 promedio', 'Spark'),
         ('CO₂', 'Spark'),
         ('Humedad', 'Spark'),
-        ('Número de alertas ambientales', 'MongoDB'),
+        ('Alertas de tráfico (demo)', 'MongoDB'),
     ],
     'Energía': [
         ('Consumo total', 'Spark'),
@@ -874,8 +880,59 @@ KPI_CATALOG = {
 }
 
 
+KPI_MISSING = {
+    'Tiempo promedio de recorrido': 'Sin fuente: los puntos de medida no traen tiempo de recorrido.',
+    'Temperatura global promedio': 'Falta el dataset meteorológico 300352.',
+    'CO₂': 'La red de calidad del aire de Madrid no mide CO₂.',
+    'Humedad': 'Falta el dataset meteorológico 300352.',
+    'Consumo total': 'Falta el dataset de energía 300430.',
+    'Consumo promedio por zona': 'Falta el dataset de energía 300430.',
+    'Consumo por hora': 'Falta el dataset de energía 300430.',
+    'Picos de consumo': 'Falta el dataset de energía 300430.',
+    'Variación respecto al período anterior': 'Falta el dataset de energía 300430.',
+}
+
+
+def weighted_mean(frame, total_column):
+    if frame is None or frame.empty or 'count' not in frame.columns or total_column not in frame.columns:
+        return None
+    count = frame['count'].sum()
+    if not count:
+        return None
+    return frame[total_column].sum() / count
+
+
+def show_mobility_average(name):
+    product = 'SP11_speed' if name == 'Velocidad promedio' else 'SP12_congestion'
+    column = 'sum_speed_kmh' if name == 'Velocidad promedio' else 'sum_load'
+    unit = 'km/h' if name == 'Velocidad promedio' else 'índice de carga'
+    try:
+        frame = read_spark_view(OUTPUT, product, (OUTPUT / 'summary.json').stat().st_mtime_ns)
+    except (OSError, ValueError):
+        st.info('Este resultado todavía no está disponible. Comprueba la salida del trabajo Spark.')
+        return
+    if not frame.empty:
+        filters = render_contextual_filters(
+            frame,
+            prefix=f'kpi_{product}',
+            show_dates=True,
+            show_zone='zone_id' in frame.columns and not frame['zone_id'].dropna().empty,
+        )
+        frame = apply_daily_filters(frame, filters)
+    mean = weighted_mean(frame, column)
+    if mean is None:
+        st.info('No hay lecturas para ese periodo o distrito.')
+        return
+    st.metric(name, f'{number(mean, 1)} {unit}')
+    if name == 'Velocidad promedio':
+        st.caption('Velocidad media solo en puntos M-30. Muestra de tráfico de enero 2025.')
+    else:
+        st.caption('Congestión media según la carga (0–100). Muestra de tráfico de enero 2025.')
+    st.caption(f'Fuente: Spark · {product}')
+
+
 def compute_kpi_value(domain, kpi_name, source_engine, daily):
-    if domain == 'Movilidad' and kpi_name == 'Vehículos detectados' and not daily.empty:
+    if domain == 'Movilidad' and kpi_name == 'Lecturas de tráfico' and not daily.empty:
         sub = daily[daily['measurement_type'].eq('MAD-TRAFFIC:intensidad')]
         return number(int(sub['count'].sum())) if not sub.empty else 'Sin datos en la carga actual'
 
@@ -892,18 +949,12 @@ def compute_kpi_value(domain, kpi_name, source_engine, daily):
 
    
 
-    if domain == 'Ambiente' and kpi_name == 'Número de alertas ambientales':
+    if domain == 'Ambiente' and kpi_name == 'Alertas de tráfico (demo)':
         try:
             rows = mongo_queries.query('MG05')
-            env_total = 0
-            for row in (rows or []):
-                fields = {**row.get('_id', {}), **{k: v for k, v in row.items() if k != '_id'}}
-                m_type = str(fields.get('measurement_type', ''))
-                if m_type.startswith('MAD-AIR:') or 'air' in m_type.lower() or 'temp' in m_type.lower():
-                    env_total += int(fields.get('count', fields.get('alerts', 1)))
-            return number(env_total)
+            return number(sum(int(row.get('count', 0)) for row in (rows or [])))
         except mongo_queries.DemoNotLoaded:
-            return '0 (demo no cargada)'
+            return 'Demo no cargada'
         except (OSError, RuntimeError, PyMongoError):
             return 'No disponible'
 
@@ -972,29 +1023,39 @@ def show_kpi_explorer(daily):
     source_engine = source_map[selected_kpi]
 
     uses_daily = selected_kpi in {
-        'Vehículos detectados',
-        'Velocidad promedio',
+        'Lecturas de tráfico',
         'PM2.5 promedio',
         'Mediciones recibidas',
         'Datos por minuto/hora/día',
         'Total de lecturas registradas por segundo',
     }
 
-    scoped_daily = daily
-    if uses_daily and not daily.empty:
-        k_filters = render_contextual_filters(
-            daily,
-            prefix=f'kpi_{domain}_{selected_kpi}',
-            show_dates=True,
-            show_zone='zone_id' in daily.columns and not daily['zone_id'].dropna().empty,
-        )
-        scoped_daily = apply_daily_filters(daily, k_filters)
-
     with st.container(border=True, key='results'):
         st.header(selected_kpi, anchor=False)
         st.caption(f'Dominio: {domain}')
+        if selected_kpi in KPI_MISSING:
+            st.info(KPI_MISSING[selected_kpi])
+            return
+        if selected_kpi in ('Velocidad promedio', 'Congestión promedio'):
+            show_mobility_average(selected_kpi)
+            return
+
+        scoped_daily = daily
+        if uses_daily and not daily.empty:
+            k_filters = render_contextual_filters(
+                daily,
+                prefix=f'kpi_{domain}_{selected_kpi}',
+                show_dates=True,
+                show_zone='zone_id' in daily.columns and not daily['zone_id'].dropna().empty,
+            )
+            scoped_daily = apply_daily_filters(daily, k_filters)
+
         with st.container(key='metrics'):
             st.metric(selected_kpi, compute_kpi_value(domain, selected_kpi, source_engine, scoped_daily))
+        if selected_kpi == 'Lecturas de tráfico':
+            st.caption('Cantidad de lecturas de intensidad, no de vehículos.')
+        if selected_kpi == 'Alertas de tráfico (demo)':
+            st.caption('Suma por distrito de la regla demo MG05 (intensidad superior a 2.000 veh/h). No son alertas ambientales.')
         st.caption(f'Fuente: {source_engine}')
 
 def apply_daily_filters(df, dyn_filters):

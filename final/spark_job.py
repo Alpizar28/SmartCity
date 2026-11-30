@@ -1,4 +1,4 @@
-"""SP01–SP10 con DataFrames/Spark SQL, entrada local o HDFS.
+"""SP01–SP12 con DataFrames/Spark SQL, entrada local o HDFS.
 
 Salida NUEVA. Nunca etiqueta una ejecución local como un clúster entre máquinas.
 Compatible con Spark 3.5.6 (Docker) y 4.0.1 (entorno Python local).
@@ -28,7 +28,7 @@ def schema():
     return T.StructType(fields)
 
 
-# SP01–SP10 y la serie horaria.
+# SP01–SP12 y la serie horaria.
 def products(df):
     keys = ['source_id', 'measurement_type', 'unit']
     daily = df.groupBy(*keys, 'source_day', 'source_year', 'source_month', 'zone_id').agg(
@@ -74,10 +74,17 @@ def products(df):
         F.count('*').alias('count'), F.sum('value').alias('total_value'),
         F.min('value').alias('min'), F.max('value').alias('max'),
         F.sum(F.col('demo_event').cast('long')).alias('demo_events'))
+    traffic = df.filter(F.col('source_id') == 'MAD-TRAFFIC')
+    speed = traffic.filter((F.col('element_type') == 'M30') & F.col('speed_kmh').isNotNull()).groupBy(
+        'source_day', 'zone_id').agg(
+        F.count('speed_kmh').alias('count'), F.sum('speed_kmh').alias('sum_speed_kmh'))
+    congestion = traffic.filter(F.col('load_index').isNotNull()).groupBy('source_day', 'zone_id').agg(
+        F.count('load_index').alias('count'), F.sum('load_index').alias('sum_load'))
     return {'SP01_channels': channels, 'SP02_events': events, 'SP03_daily': daily,
             'SP04_correlation': correlations, 'SP05_zones': zones, 'SP06_trends': trend,
             'SP07_anomalies': anomalies, 'SP08_categories': categories,
-            'SP09_comparison': comparison, 'SP10_stations': stations, 'hourly': hourly}
+            'SP09_comparison': comparison, 'SP10_stations': stations, 'hourly': hourly,
+            'SP11_speed': speed, 'SP12_congestion': congestion}
 
 
 # Exige el mínimo de registros y no reescribe una carpeta de salida existente.
