@@ -45,8 +45,18 @@ def compose(*args, capture=True, timeout=1800, extra_env=None):
             stream.write(base64.b64encode(os.urandom(48)).decode())
         key.chmod(0o600)
     env = dict(os.environ)
-    env.update({'SMARTCITY_FINAL_PASSWORD': credential_path.read_text(), 'SMARTCITY_REPL_KEY': key.read_text(),
-                'SMARTCITY_UID': str(os.getuid()), 'SMARTCITY_GID': str(os.getgid())})
+    #PARA LINUX
+    #env.update({'SMARTCITY_FINAL_PASSWORD': credential_path.read_text(), 'SMARTCITY_REPL_KEY': key.read_text(),
+     #           'SMARTCITY_UID': str(os.getuid()), 'SMARTCITY_GID': str(os.getgid())})
+
+    #PARA WINDOWS
+    env.update({
+        'SMARTCITY_FINAL_PASSWORD': credential_path.read_text(),
+        'SMARTCITY_REPL_KEY': key.read_text(),
+        'SMARTCITY_UID': os.environ.get('SMARTCITY_UID') or str(getattr(os, 'getuid', lambda: 1000)()),
+        'SMARTCITY_GID': os.environ.get('SMARTCITY_GID') or str(getattr(os, 'getgid', lambda: 1000)()),
+    })
+    
     if extra_env:
         env.update(extra_env)
     return subprocess.run(['docker', 'compose', '-f', str(ROOT / 'final/compose.yaml'), *args],

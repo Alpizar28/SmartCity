@@ -695,23 +695,348 @@ def show_measurements(daily, measurement, unit, engine, *, show_extrema=False):
     if not len(zones):
         st.caption('Esta medición no tiene distritos asignados en el conjunto de datos.')
 
+#KPIs de cada tecnología
+def show_tech_kpis(engine, daily):
+    with st.container(border=True, key='results'):
+        st.header(f'KPIs · {engine}', anchor=False)
+
+        if engine == 'Spark':
+            summary_file = OUTPUT / 'summary.json'
+            if not summary_file.exists() and daily.empty:
+                st.info('Aún no hay métricas de Spark disponibles.')
+                return
+            summary = {}
+            if summary_file.exists():
+                try:
+                    summary = json.loads(summary_file.read_text(encoding='utf-8'))
+                except (OSError, ValueError):
+                    summary = {}
+            c1, c2, c3 = st.columns(3)
+            input_recs = summary.get('input_records')
+            c1.metric('Registros procesados', number(input_recs) if input_recs else number(int(daily['count'].sum())) if not daily.empty else '—')
+            c2.metric('Particiones / Productos', f"{summary.get('input_partitions', '—')} / {len(summary.get('products', {})) or len(SPARK_VIEWS)}")
+            c3.metric('Días con datos', number(daily['source_day'].nunique()) if not daily.empty else '—')
+            st.caption('Fuente: Spark · summary.json y salidas agregadas')
+
+        elif engine == 'PostgreSQL':
+            c1, c2, c3 = st.columns(3)
+            try:
+                pg03 = postgres_normalized_query('PG03')
+                activos = sum(r.get('sensor_count', 0) for r in pg03 if str(r.get('administrative_status', '')).lower().startswith('activ'))
+                inactivos = sum(r.get('sensor_count', 0) for r in pg03 if str(r.get('administrative_status', '')).lower().startswith('inactiv'))
+                c1.metric('Sensores activos (3FN)', number(activos))
+                c2.metric('Sensores inactivos (3FN)', number(inactivos))
+            except (InvalidCatalogName, UndefinedTable, OSError, PostgresError):
+                c1.metric('Sensores activos (3FN)', 'No cargado')
+                c2.metric('Sensores inactivos (3FN)', 'No cargado')
+
+            if not daily.empty:
+                m0, u0 = measurements[0] if (measurements := measurement_options(daily)) else ('MAD-AIR:8', 'ug/m3')
+                s_day = daily[daily['measurement_type'].eq(m0) & daily['unit'].eq(u0)]
+                try:
+                    rows = query_daily('PostgreSQL', m0, u0, s_day['source_day'].min().date(), s_day['source_day'].max().date(), None)
+                    c3.metric('Lecturas ref. PG', number(int(rows['count'].sum())) if not rows.empty else '0')
+                except (OSError, RuntimeError, PostgresError):
+                    c3.metric('Lecturas ref. PG', 'Error')
+            else:
+                c3.metric('Lecturas ref. PG', '—')
+            st.caption('Fuente: PostgreSQL · modelo normalizado y agregados diarios')
+
+        elif engine == 'MongoDB':
+            c1, c2, c3 = st.columns(3)
+            try:
+                cov = incident_coverage()
+                if cov:
+                    first, last, zones = cov
+                    cats = incidents_by_category(first, last, None)
+                    c1.metric('Accidentes registrados', number(sum(r['count'] for r in cats)))
+                    c2.metric('Categorías de incidentes', number(len(cats)))
+                    c3.metric('Distritos con cobertura', number(len([z for z in zones if z is not None])))
+                else:
+                    c1.metric('Accidentes registrados', '0')
+                    c2.metric('Categorías de incidentes', '0')
+                    c3.metric('Distritos con cobertura', '0')
+            except (OSError, RuntimeError, PyMongoError):
+                c1.metric('Accidentes registrados', 'Sin conexión')
+                c2.metric('Categorías de incidentes', '—')
+                c3.metric('Distritos con cobertura', '—')
+            st.caption('Fuente: MongoDB · colecciones de incidentes y mediciones')
+
+        elif engine == 'Hadoop':
+            c1, c2 = st.columns(2)
+            try:
+                report = json.loads(BATCH_REPORT.read_text(encoding='utf-8'))
+                dest = report.get('destination')
+                rows = read_batch_counts(dest) if report.get('status') == 'EXECUTED' and dest else []
+                total_batch = sum(cnt for _, cnt in rows)
+                c1.metric('Lecturas batch (HDFS)', number(total_batch))
+                c2.metric('Tipos/claves agregadas', number(len(rows)))
+            except (OSError, ValueError, subprocess.SubprocessError):
+                c1.metric('Lecturas batch (HDFS)', 'No disponible')
+                c2.metric('Tipos/claves agregadas', '—')
+            st.caption('Fuente: Hadoop MapReduce · conteos en HDFS')
+
+KPI_CATALOG = {
+    'Movilidad': [
+        ('Vehículos detectados', 'Spark'),
+        ('Velocidad promedio', 'Spark'),
+        ('Congestión promedio', 'Spark'),
+        ('Accidentes/incidentes', 'MongoDB'),
+        ('Tiempo promedio de recorrido', 'Spark'),
+    ],
+    'Ambiente': [
+        ('Temperatura global promedio', 'Spark'),
+        ('PM2.5 promedio', 'Spark'),
+        ('CO₂', 'Spark'),
+        ('Humedad', 'Spark'),
+        ('Número de alertas ambientales', 'MongoDB'),
+    ],
+    'Energía': [
+        ('Consumo total', 'Spark'),
+        ('Consumo promedio por zona', 'Spark'),
+        ('Consumo por hora', 'Spark'),
+        ('Picos de consumo', 'Spark'),
+        ('Variación respecto al período anterior', 'Spark'),
+    ],
+    'IoT': [
+        ('Número de sensores', 'PostgreSQL'),
+        ('Mediciones recibidas', 'HDFS'),
+        ('Sensores activos/inactivos', 'PostgreSQL'),
+        ('Alertas generadas', 'MongoDB'),
+        ('Datos por minuto/hora/día', 'Spark'),
+        ('Total de lecturas registradas por segundo', 'Spark'),
+    ],
+}
+
+
+def compute_kpi_value(domain, kpi_name, source_engine, daily):
+    if domain == 'Movilidad' and kpi_name == 'Vehículos detectados' and not daily.empty:
+        sub = daily[daily['measurement_type'].eq('MAD-TRAFFIC:intensidad')]
+        return number(int(sub['count'].sum())) if not sub.empty else 'Sin datos en la carga actual'
+
+    if domain == 'Movilidad' and kpi_name == 'Accidentes/incidentes':
+        try:
+            cov = incident_coverage()
+            if not cov:
+                return '0'
+            first, last, _ = cov
+            rows = incidents_by_category(first, last, None)
+            return number(sum(r['count'] for r in rows))
+        except (OSError, RuntimeError, PyMongoError):
+            return 'No disponible'
+
+    if domain == 'Ambiente' and kpi_name == 'PM2.5 promedio' and not daily.empty:
+        sub = daily[daily['measurement_type'].eq('MAD-AIR:9')]
+        if sub.empty:
+            return 'Sin datos en la carga actual'
+        series = daily_series(sub)
+        return f"{number(series['total_value'].sum() / series['count'].sum(), 2)} µg/m³"
+
+    if domain == 'IoT' and kpi_name == 'Mediciones recibidas':
+        if not daily.empty:
+            return number(int(daily['count'].sum()))
+        return 'Sin datos en la carga actual'
+
+    if domain == 'IoT' and kpi_name == 'Sensores activos/inactivos':
+        try:
+            pg03 = postgres_normalized_query('PG03')
+            activos = sum(r.get('sensor_count', 0) for r in pg03 if str(r.get('administrative_status', '')).lower().startswith('activ'))
+            inactivos = sum(r.get('sensor_count', 0) for r in pg03 if str(r.get('administrative_status', '')).lower().startswith('inactiv'))
+            return f"{number(activos)} activos / {number(inactivos)} inactivos"
+        except (InvalidCatalogName, UndefinedTable, OSError, PostgresError):
+            return 'Modelo 3FN no disponible'
+
+    if domain == 'IoT' and kpi_name == 'Número de sensores':
+        try:
+            pg01 = postgres_normalized_query('PG01')
+            return number(sum(r.get('sensor_count', 0) for r in pg01))
+        except (InvalidCatalogName, UndefinedTable, OSError, PostgresError):
+            return 'Modelo 3FN no disponible'
+
+    if domain == 'IoT' and kpi_name == 'Datos por minuto/hora/día' and not daily.empty:
+        days = daily['source_day'].nunique()
+        total = int(daily['count'].sum())
+        return f"{number(total / max(days, 1), 0)} / día"
+
+    if domain == 'IoT' and kpi_name == 'Total de lecturas registradas por segundo' and not daily.empty:
+        seconds = max(daily['source_day'].nunique() * 86400, 1)
+        total = int(daily['count'].sum())
+        return f"{number(total / seconds, 4)} lect/s"
+
+    return f'Sin datos cargados ({source_engine})'
+
+
+def show_kpi_explorer(daily):
+    col_domain, col_kpi = st.columns(2)
+    domain = col_domain.selectbox('Dominio urbano', list(KPI_CATALOG.keys()), key='kpi_domain')
+    kpi_items = KPI_CATALOG[domain]
+    kpi_names = [name for name, _ in kpi_items]
+    source_map = dict(kpi_items)
+    selected_kpi = col_kpi.selectbox('KPI', kpi_names, key='kpi_item')
+    source_engine = source_map[selected_kpi]
+
+    with st.container(border=True, key='results'):
+        st.header(selected_kpi, anchor=False)
+        st.caption(f'Dominio: {domain}')
+        with st.container(key='metrics'):
+            st.metric(selected_kpi, compute_kpi_value(domain, selected_kpi, source_engine, daily))
+        st.caption(f'Fuente: {source_engine}')
+
+def apply_daily_filters(df, dyn_filters):
+    if df.empty:
+        return df
+    out = df.copy()
+    dr = dyn_filters.get('date_range')
+    if isinstance(dr, (list, tuple)) and len(dr) == 2:
+        start_ts, end_ts = pd.Timestamp(dr[0]), pd.Timestamp(dr[1])
+        out = out[out['source_day'].between(start_ts, end_ts)]
+    if dyn_filters.get('zone') is not None:
+        out = out[out['zone_id'].eq(dyn_filters['zone'])]
+    if dyn_filters.get('measurement') and dyn_filters['measurement'] != 'Todas':
+        out = out[out['measurement_type'].eq(dyn_filters['measurement'])]
+    vr = dyn_filters.get('value_range')
+    if vr and len(vr) == 2 and 'count' in out.columns and 'total_value' in out.columns:
+        means = out['total_value'] / out['count'].replace(0, pd.NA)
+        out = out[means.between(vr[0], vr[1])]
+    return out
 
 def main():
-    st.set_page_config(page_title='SmartCity · Madrid', layout='wide')
+    st.set_page_config(page_title='SmartCity · Madrid', page_icon="🏙️",
+ layout='wide')
     st.html(STYLE)
     with st.container(key='intro'):
         st.html('<p class="city">Madrid, España</p>')
-        st.title('SmartCity', anchor=False)
+        st.title('SmartCity Analytics', anchor=False)
         st.caption('Explora las lecturas de aire, tráfico y los accidentes registrados')
 
+    
     daily, sample = load_measurements()
+    #FILTROS DINÁMICOS
+    st.sidebar.header('Filtros Dinámicos')
+
+    # 1. Rango de fechas (Períodos) y perfil horario
+    if not daily.empty:
+        min_d = daily['source_day'].min().date()
+        max_d = daily['source_day'].max().date()
+        date_range = st.sidebar.date_input(
+            'Rango de fechas',
+            value=(min_d, max_d),
+            min_value=min_d,
+            max_value=max_d,
+            format='DD/MM/YYYY',
+            key='dyn_date_range',
+        )
+    else:
+        date_range = ()
+
+    
+
+    # 2. Zona o sector de la ciudad (desde distritos de Madrid + datos)
+    zone_codes = sorted(
+        set(daily['zone_id'].dropna().astype(str).tolist() if not daily.empty else [])
+        | set(district_names().keys()),
+        key=lambda z: district_label(z),
+    )
+    zone_options = [None, *zone_codes]
+    dyn_zone = st.sidebar.selectbox(
+        'Zona de la ciudad',
+        zone_options,
+        format_func=district_label,
+        key='dyn_zone',
+    )
+
+    # 3. Tipo de medición o dispositivo
+    type_options = ['Todas', *MEASUREMENTS.keys()]
+    dyn_measurement = st.sidebar.selectbox(
+        'Tipo de medición o dispositivo',
+        type_options,
+        format_func=lambda m: 'Todas las mediciones' if m == 'Todas' else measurement_label(m),
+        key='dyn_measurement',
+    )
+
+    # 4. Controles recomendados: Sensor, Tipo de evento, Fuente y Rango de valores
+    try:
+        sensor_rows = mongo_queries.sensors()
+        sensor_map = {None: 'Todos los sensores'} | {
+            r['_id']: f"{r.get('name', r['_id'])} ({r['_id']})" for r in sensor_rows
+        }
+    except Exception:
+        sensor_map = {None: 'Todos los sensores'}
+    dyn_sensor = st.sidebar.selectbox(
+        'Sensor',
+        list(sensor_map.keys()),
+        format_func=lambda s: sensor_map.get(s, str(s)),
+        key='dyn_sensor',
+    )
+
+    dyn_event_type = st.sidebar.selectbox(
+        'Tipo de evento',
+        ('Todos', 'Tráfico / congestión', 'Calidad del aire / anomalías', 'Incidentes / accidentes', 'Eventos demo'),
+        key='dyn_event_type',
+    )
+
+    dyn_source = st.sidebar.selectbox(
+        'Fuente',
+        ('Todas', 'Spark', 'PostgreSQL', 'MongoDB', 'Hadoop'),
+        key='dyn_source',
+    )
+
+    if not daily.empty and 'total_value' in daily.columns and 'count' in daily.columns:
+        valid_means = (daily['total_value'] / daily['count'].replace(0, pd.NA)).dropna()
+        if not valid_means.empty:
+            v_min = float(valid_means.min())
+            v_max = float(valid_means.max())
+            if v_min < v_max:
+                dyn_value_range = st.sidebar.slider(
+                    'Rango de valores (promedio)',
+                    min_value=round(v_min, 2),
+                    max_value=round(v_max, 2),
+                    value=(round(v_min, 2), round(v_max, 2)),
+                    key='dyn_value_range',
+                )
+            else:
+                dyn_value_range = None
+        else:
+            dyn_value_range = None
+    else:
+        dyn_value_range = None
+
+    dyn_filters = {
+        'date_range': date_range,
+        'zone': dyn_zone,
+        'measurement': dyn_measurement,
+        'sensor': dyn_sensor,
+        'event_type': dyn_event_type,
+        'source': dyn_source,
+        'value_range': dyn_value_range,
+    }
+
+
+
+
+    daily, sample = load_measurements()
+    daily = apply_daily_filters(daily, dyn_filters)
     measurements = measurement_options(daily) if not daily.empty else []
     order = {measurement: i for i, measurement in enumerate(MEASUREMENTS)}
     measurements.sort(key=lambda option: order.get(option[0], len(order)))
 
+    view_mode = st.radio(
+        'Modo de exploración',
+        ('Por tecnología', 'Por KPI'),
+        horizontal=True,
+        key='explorer_mode',
+    )
+
+    if view_mode == 'Por KPI':
+        show_kpi_explorer(daily)
+        return
+
     source, measure = st.columns([1, 2])
-    engine = source.selectbox('Fuente', ('Spark', *ENGINES, 'Hadoop'),
-                              help='Spark usa resultados procesados; Hadoop lee de HDFS; PostgreSQL y MongoDB consultan el motor local.')
+    engine = source.selectbox(
+        'Tecnología',
+        ('Spark', *ENGINES, 'Hadoop'),
+        help='Spark usa resultados procesados; Hadoop lee de HDFS; PostgreSQL y MongoDB consultan el motor local.',
+    )
     options = measurements
     if engine == 'MongoDB':
         queries = [*MG_OPTIONS, ACCIDENTS]
@@ -729,32 +1054,15 @@ def main():
         default = measurements[0] if measurements and engine != 'Hadoop' else (options[0] if options else None)
         st.session_state['measurement'] = default
     label = 'Consulta' if engine == 'Hadoop' else 'Consulta o medición'
-    selection = measure.selectbox(label, options, format_func=option_label,
-                                  key='measurement', disabled=not options)
+    selection = measure.selectbox(
+        label,
+        options,
+        format_func=option_label,
+        key='measurement',
+        disabled=not options,
+    )
     if engine in ENGINES and measurements:
         measure.caption('10 consultas del enunciado · También puedes elegir una medición')
-    if selection == ACCIDENTS:
-        show_accidents()
-    elif selection == MONGO_EXTREMA:
-        measurement, unit = st.selectbox('Variable de los extremos', measurements, format_func=option_label)
-        show_measurements(daily, measurement, unit, engine, show_extrema=True)
-    elif selection in PG_OPTIONS:
-        show_postgres_query(selection)
-    elif selection in MG_OPTIONS:
-        show_mongo_query(selection, daily)
-    elif selection == HADOOP_COUNTS or selection in HADOOP_ACTIVITY:
-        show_hadoop(selection)
-    elif selection in SPARK_VIEWS:
-        if sample:
-            st.info('Estás viendo una muestra del conjunto de datos')
-        show_spark_analysis(selection)
-    elif selection is None:
-        st.info('Todavía no hay lecturas para mostrar. Recarga el panel cuando termine Spark.')
-    else:
-        if sample:
-            st.info('Estás viendo una muestra del conjunto de datos')
-        show_measurements(daily, *selection, engine)
-
 
 if __name__ == '__main__':
     main()
