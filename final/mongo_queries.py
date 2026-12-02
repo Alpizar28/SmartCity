@@ -55,7 +55,7 @@ def load_demos():
     fixtures = loads(FIXTURES.read_text(encoding='utf-8'))
     with primary() as connection:
         db = connection.get_database('smartcity_final', write_concern=WriteConcern('majority', wtimeout=60000))
-        if not db.runs.find_one():
+        if not db.runs.find_one({'status': {'$ne': 'LOADING'}}):
             raise ValueError('Carga primero las observaciones del laboratorio final')
         academic = connection.get_database('smartcity_final_academic', write_concern=db.write_concern)
         for name in ACADEMIC_COLLECTIONS:

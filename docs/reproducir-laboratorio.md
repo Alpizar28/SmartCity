@@ -79,6 +79,10 @@ Los comandos de cálculo no sobrescriben generaciones, informes ni un histórico
 HDFS preexistente. Para ejecutar otro lote completo, usá **otra copia de trabajo
 y otro proyecto Compose**, con puertos libres. Para detener solo el laboratorio
 de esta sesión, `python -m final.manage stop` conserva sus contenedores y volúmenes.
+Si se interrumpe `final.mongo load` después de registrar el lote, repetí el comando
+con el mismo `observations.jsonl` y una ruta de informe nueva. MongoDB coteja
+el identificador y el hash de cada documento y agrega solo las lecturas pendientes.
+Un lote distinto o registros parciales sin manifiesto requieren un entorno nuevo.
 Hadoop Streaming usa MapReduce **local** y lee HDFS replicado; Spark sí utiliza
 los dos workers del laboratorio. Ambos nodos de HDFS y los dos workers comparten host.
 Los verificadores requieren informes de Hadoop nuevos con el hash del JSONL y del

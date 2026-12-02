@@ -110,24 +110,36 @@ def load(generation):
     with primary() as connection:
         db = connection.get_database('smartcity_final', write_concern=WriteConcern('majority', wtimeout=60000))
         previous = db.runs.find_one({'_id': file_hash})
-        if previous:
+        resuming = previous is not None and previous.get('status') == 'LOADING'
+        if previous and not resuming:
             if db.observations.count_documents({}) != manifest['count']:
                 raise ValueError('Published collection count changed')
             return {'status': 'PASS', 'idempotent_reuse': True, 'count': manifest['count']}
-        if db.observations.estimated_document_count() or db.runs.count_documents({}):
+        if db.runs.find_one({'_id': {'$ne': file_hash}}) or (not previous and db.observations.estimated_document_count()):
             raise ValueError('Existing incomplete/different data: use a new isolated environment, no overwrite')
+        if previous and previous['count'] != manifest['count']:
+            raise ValueError('Incomplete Mongo generation manifest mismatch')
         if 'observations' not in db.list_collection_names():
-            db.create_collection('observations', validator={'$jsonSchema': {
+            db.create_collection('observations', check_exists=False, validator={'$jsonSchema': {
                 'bsonType': 'object', 'required': ['_id', 'channel_id', 'observed_at', 'value', 'record_hash', 'schema_version'],
                 'properties': {'_id': {'bsonType': 'string'}, 'value': {'bsonType': ['double', 'int', 'long']},
                     'schema_version': {'enum': ['smartcity-analytics-v1']}, 'record_hash': {'bsonType': 'string'}}}})
+        if not previous:
+            # Un solo marcador permite reanudar el mismo archivo sin admitir otro lote.
+            db.runs.create_index('slot', unique=True, sparse=True)
+            db.runs.insert_one({'_id': file_hash, 'slot': 'observations',
+                                'count': manifest['count'], 'status': 'LOADING'})
         batch = []
         count = 0
         with source.open() as stream:
             for line in stream:
                 row = json.loads(line)
                 row['local_hour'] = datetime.fromisoformat(row['original_time']).hour
-                batch.append(InsertOne(row))
+                if resuming:
+                    batch.append(UpdateOne({'_id': row['_id'], 'record_hash': row['record_hash']},
+                                           {'$setOnInsert': row}, upsert=True))
+                else:
+                    batch.append(InsertOne(row))
                 if len(batch) == 2000:
                     db.observations.bulk_write(batch, ordered=True)
                     count += len(batch)
@@ -151,7 +163,7 @@ def load(generation):
                 raise ValueError('Mongo independent extrema/count mismatch')
             if not math.isclose(group['sum'], ref['sum'], rel_tol=1e-9, abs_tol=1e-6):
                 raise ValueError('Mongo independent sum mismatch')
-        db.runs.insert_one({'_id': file_hash, 'count': count})
+        db.runs.update_one({'_id': file_hash, 'count': count, 'status': 'LOADING'}, {'$set': {'status': 'PASS'}})
         status = connection.admin.command('replSetGetStatus')
         members = [{key: item.get(key) for key in ('name', 'health', 'stateStr', 'optimeDate')}
                    for item in status['members']]

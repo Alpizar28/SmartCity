@@ -53,7 +53,9 @@ def verify(generation, output, batch_report):
         db = connection.smartcity_final
         input_hash = manifest['output_hashes']['observations.jsonl']
         mongo_count = db.observations.count_documents({})
-        if mongo_count != manifest['count'] or not db.runs.find_one({'_id': input_hash, 'count': mongo_count}):
+        if mongo_count != manifest['count'] or not db.runs.find_one({
+            '_id': input_hash, 'count': mongo_count, 'status': {'$ne': 'LOADING'}
+        }):
             raise ValueError('Mongo generation hash or count mismatch')
         status = connection.admin.command('replSetGetStatus')
         roles = [row['stateStr'] for row in status['members']]
