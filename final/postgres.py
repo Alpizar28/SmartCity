@@ -20,7 +20,7 @@ def connection(readonly=False, *, normalized=False, autocommit=False):
     db_credential = os.environ.get('SMARTCITY_FINAL_PASSWORD')
     if not db_credential:
         db_credential = (ROOT / '.cache/final-password').read_text().strip()
-    options = {'host': '127.0.0.1', 'port': 55446, 'dbname': 'smartcity_final',
+    options = {'host': '127.0.0.1', 'port': int(os.environ.get('SMARTCITY_POSTGRES_PORT', '55446')), 'dbname': 'smartcity_final',
                'user': 'smartcity', 'password': db_credential.strip(), 'connect_timeout': 5}
     if normalized:
         options['dbname'] = 'smartcity_normalized'

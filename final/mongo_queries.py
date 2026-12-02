@@ -8,7 +8,7 @@ from pymongo.write_concern import WriteConcern
 
 from final.mongo import primary
 
-FIXTURES = Path(__file__).resolve().parents[1] / 'sprint1/mongodb/academico/fixtures.json'
+FIXTURES = Path(__file__).with_name('reference') / 'mongodb-demo-sintetica.json'
 LIMIT = 100
 ACADEMIC_COLLECTIONS = ('sensor_types', 'sensors', 'readings', 'dynamic_information')
 TITLES = {

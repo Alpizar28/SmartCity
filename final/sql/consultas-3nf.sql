@@ -1,4 +1,4 @@
--- Ruta normalizada v2. Ejecutar después de schema_v2_3nf.sql.
+-- Ruta normalizada v2. Ejecutar después de esquema-3nf.sql.
 -- Solo lectura. Los resultados administrativos pueden ser sintéticos:
 -- no acreditan dispositivos físicos ni productores de las lecturas públicas.
 

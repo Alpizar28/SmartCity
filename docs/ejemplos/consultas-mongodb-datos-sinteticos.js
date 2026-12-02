@@ -1,6 +1,6 @@
 'use strict';
 
-// El ámbito es una base académica sintética, independiente de Madrid v2.
+// Ejemplos para la base académica sintética, independiente de Madrid v2.
 async function buscarOrdenado(collection, filter, order) {
   let cursor = await collection.find(filter);
   cursor = await cursor.sort(order);

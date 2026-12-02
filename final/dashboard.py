@@ -4,6 +4,7 @@ from functools import lru_cache
 from html import escape
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -17,17 +18,17 @@ from psycopg import Error as PostgresError
 from psycopg.errors import InvalidCatalogName, UndefinedTable
 from pymongo.errors import PyMongoError
 
-from final.manage import DEFAULT_ACTIVITY_REPORT, DEFAULT_BATCH_REPORT, DEFAULT_SPARK_OUTPUT, hdfs
+from final.manage import DEFAULT_ACTIVITY_REPORT, DEFAULT_ANALYTICS_REPORT, DEFAULT_BATCH_REPORT, DEFAULT_SPARK_OUTPUT, hdfs
 from final.mongo import incident_coverage, incidents_by_category, measurement_extrema, query as mongo_query
 from final import mongo_queries
 from final.postgres import query as postgres_query
-from final.postgres_normalized import TITLES as PG_TITLES, query as postgres_normalized_query
+from final.postgres_normalized import DISTRICTS, TITLES as PG_TITLES, query as postgres_normalized_query
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = Path(os.environ.get('SMARTCITY_SPARK_OUTPUT', DEFAULT_SPARK_OUTPUT))
 BATCH_REPORT = Path(os.environ.get('SMARTCITY_BATCH_REPORT', DEFAULT_BATCH_REPORT))
 ACTIVITY_REPORT = Path(os.environ.get('SMARTCITY_HADOOP_ACTIVITY_REPORT', DEFAULT_ACTIVITY_REPORT))
-DISTRICTS = ROOT / 'sprint1/postgres/distritos_madrid.json'
+ANALYTICS_REPORT = Path(os.environ.get('SMARTCITY_HADOOP_ANALYTICS_REPORT', DEFAULT_ANALYTICS_REPORT))
 MEASUREMENTS = {
     'MAD-AIR:8': 'Dióxido de nitrógeno (NO₂)',
     'MAD-AIR:14': 'Ozono (O₃)',
@@ -40,14 +41,18 @@ MEASUREMENTS = {
     'MAD-AIR:20': 'Tolueno',
     'MAD-AIR:30': 'Benceno',
     'MAD-AIR:35': 'Etilbenceno',
+    'MAD-METEO:83': 'Temperatura',
+    'MAD-METEO:86': 'Humedad relativa',
     'MAD-TRAFFIC:intensidad': 'Intensidad de tráfico',
 }
-UNITS = {'ug/m3': 'µg/m³', 'mg/m3': 'mg/m³'}
+UNITS = {'ug/m3': 'µg/m³', 'mg/m3': 'mg/m³', 'degC': '°C', 'percent': '%'}
 ENGINES = {'PostgreSQL': postgres_query, 'MongoDB': mongo_query}
 ACCIDENTS = ('accidents', '')
 HADOOP_COUNTS = ('hadoop_counts', '')
+HADOOP_TEMPERATURE = ('hadoop_temp_hist', '')
 HADOOP_ACTIVITY = {
-    ('hadoop_channels', ''): 'Cantidad de mediciones por sensor', 
+    ('hadoop_channels', ''): 'Cantidad de mediciones por sensor',
+    HADOOP_TEMPERATURE: 'Temperatura promedio histórica',
     ('hadoop_events', ''): 'Cantidad de eventos por zona',
     ('hadoop_months', ''): 'Comportamiento de los sensores durante un período',
 }
@@ -59,12 +64,13 @@ SPARK_VIEWS = {
     ('spark_events', ''): ('Distribución geográfica de eventos', 'SP02_events'),
     ('spark_daily_evolution', ''): ('Evolución temporal de indicadores urbanos (SP03_daily)', 'SP03_daily'),
     ('spark_correlation', ''): ('Correlación entre NO₂ y ozono', 'SP04_correlation'),
-    ('spark_zones', ''): ('Ranking de zonas con mayor actividad. ', 'SP05_zones'),
+    ('spark_zones', ''): ('Ranking de zonas con mayor actividad', 'SP05_zone_ranking'),
     ('spark_trends', ''): ('Tendencias por periodo', 'SP06_trends'),
     ('spark_anomalies', ''): ('Detección de anomalías', 'SP07_anomalies'),
     ('spark_categories', ''): ('Agrupamiento por categorías', 'SP08_categories'),
     ('spark_comparison', ''): ('Comparación entre 2025 y 2026', 'SP09_comparison'),
     ('spark_stations', ''): ('Estaciones con más lecturas', 'SP10_stations'),
+    ('spark_map', ''): ('Mapa de estaciones verificadas', 'station_geography_monthly'),
     ('spark_consolidated', ''): ('Dashboard analítico', 'SP03_daily'),
 }
 DAILY_COLUMNS = ['source_day', 'measurement_type', 'unit', 'zone_id', 'count', 'total_value']
@@ -469,9 +475,27 @@ def read_batch_counts(destination):
     return rows
 
 
+@st.cache_data(ttl=60, max_entries=8, show_spinner=False)
+def read_batch_temperature(pattern):
+    rows = [line.split('\t') for line in hdfs('dfs', '-cat', pattern).splitlines()
+            if line.startswith('temperature|all|')]
+    if not rows:
+        return None
+    (key, count, total, published_mean), = rows
+    count, total, published_mean = int(count), float(total), float(published_mean)
+    if (key != 'temperature|all|MAD-METEO:83|degC' or count < 1 or not math.isfinite(total)
+            or not math.isclose(total / count, published_mean, rel_tol=1e-9, abs_tol=1e-9)):
+        raise ValueError('Invalid Hadoop temperature aggregate')
+    return count, total / count
+
+
 def show_hadoop(selection):
     by_type = selection == HADOOP_COUNTS
-    report_path, job = (BATCH_REPORT, 'counts') if by_type else (ACTIVITY_REPORT, 'activity')
+    by_temperature = selection == HADOOP_TEMPERATURE
+    if by_temperature:
+        report_path, job = ANALYTICS_REPORT, 'analytics'
+    else:
+        report_path, job = (BATCH_REPORT, 'counts') if by_type else (ACTIVITY_REPORT, 'activity')
     try:
         report = json.loads(report_path.read_text(encoding='utf-8'))
         destination = report.get('destination')
@@ -479,7 +503,13 @@ def show_hadoop(selection):
                 or not re.fullmatch(rf'/smartcity/batch-{job}-\d{{8}}T\d{{6}}', destination)):
             raise ValueError('Invalid MapReduce output path')
         with st.spinner('Leyendo el resultado en HDFS…'):
-            rows = read_batch_counts(destination)
+            if by_temperature:
+                pattern = destination + '/part-*'
+                if report.get('format') != 'smartcity-hadoop-analytics-v1' or report.get('result_pattern') != pattern:
+                    raise ValueError('Invalid Hadoop analytics report')
+                temperature = read_batch_temperature(pattern)
+            else:
+                rows = read_batch_counts(destination)
     except FileNotFoundError:
         st.info('El trabajo MapReduce aún no tiene resultados disponibles.')
         return
@@ -489,6 +519,15 @@ def show_hadoop(selection):
         return
     with st.container(border=True, key='results'):
         st.header(option_label(selection), anchor=False)
+        if by_temperature:
+            if temperature is None:
+                st.info('El lote no contiene mediciones de temperatura observada.')
+            else:
+                count, mean = temperature
+                st.metric('Temperatura promedio histórica', f'{number(mean, 2)} °C')
+                st.caption(f'{number(count)} lecturas de temperatura de Madrid, ponderadas por lectura.')
+            st.caption('Fuente: Hadoop MapReduce · agregado leído de HDFS')
+            return
         if by_type:
             counts = [(option_label((measurement, unit)), count)
                       for (_, measurement, unit), count in rows]
@@ -500,9 +539,6 @@ def show_hadoop(selection):
             counts = [(district_label(key[1]), count) for key, count in rows if key[0] == 'event']
             counts.sort(key=lambda item: (-item[1], item[0]))
             st.caption('Cantidad de eventos por distrito/zona (regla demo de tráfico). No son accidentes ni avisos oficiales.')
-        elif selection[0] == 'hadoop_temp_hist':
-            st.info('Los trabajos MapReduce configurados actualmente (counts y activity) almacenan conteos de lecturas en HDFS y no calculan temperatura promedio histórica.')
-            counts = []
         else:
             channels = [(key[1], key[2], count) for key, count in rows if key[0] == 'channel']
             totals = Counter()
@@ -517,6 +553,11 @@ def show_hadoop(selection):
                                        format_func=lambda key: labels.get(key, key))
                 counts = [(month, count) for key, month, count in channels if key == channel]
                 counts.sort()
+                months = [month for month, _ in counts]
+                if len(months) > 1:
+                    first, last = st.select_slider('Período (meses)', months, (months[0], months[-1]),
+                                                   key=f'hadoop-months:{channel}')
+                    counts = [(month, count) for month, count in counts if first <= month <= last]
                 st.caption('Comportamiento mensual de lecturas en el canal seleccionado durante el período disponible.')
             else:
                 counts = []
@@ -545,12 +586,51 @@ def read_spark_view(output, product, fingerprint):
     return pq.read_table(output / product).to_pandas()
 
 
+def show_station_map(data):
+    points = data.loc[
+        data['map_ready'].eq(True) & data['historical_location_verified'].eq(True)
+        & data['data_origin'].eq('observed') & data['latitude'].between(-90, 90)
+        & data['longitude'].between(-180, 180)
+        & data['coordinate_crs'].str.lower().isin(('epsg:4326', 'wgs84', 'wgs 84'))
+    ].copy()
+    if points.empty:
+        st.info('Este lote no tiene coordenadas históricas verificadas. Para tráfico, prepará el lote con --traffic-geo.')
+        return
+    points['month'] = points['source_year'].astype(str) + '-' + points['source_month'].astype(str).str.zfill(2)
+    month = st.selectbox('Mes de observación', sorted(points['month'].unique()))
+    points = points[points['month'].eq(month)]
+    filters = render_contextual_filters(
+        points, prefix='station_map', show_zone=True, show_measurement=True,
+        allowed_zones=points['zone_id'].unique(),
+    )
+    points = apply_daily_filters(points, filters)
+    if points.empty:
+        st.info('No hay estaciones verificadas para esos filtros.')
+        return
+    stations = points.groupby(['station_id', 'station_name', 'zone_id', 'latitude', 'longitude'],
+                              dropna=False, as_index=False)['count'].sum()
+    st.metric('Estaciones verificadas', number(stations['station_id'].nunique()))
+    st.map(stations, latitude='latitude', longitude='longitude')
+    districts = stations['zone_id'].map(lambda zone: district_label(zone) if pd.notna(zone) else 'Sin distrito')
+    st.dataframe(stations.assign(zone_id=districts).rename(columns={
+        'station_name': 'Estación', 'zone_id': 'Distrito', 'count': 'Lecturas',
+    })[['Estación', 'Distrito', 'Lecturas']], hide_index=True)
+    st.caption('Fuente: Spark y cartografía oficial del Ayuntamiento de Madrid. Ubicación verificada para el mes, no un inventario de sensores físicos.')
+
+
 def show_spark_analysis(selection):
     title, product = SPARK_VIEWS[selection]
     kind = selection[0]
-    origin = f'Fuente: Spark · {product.split("_", 1)[0]}'
+    legacy_zones = False
     try:
-        data = read_spark_view(OUTPUT, product, (OUTPUT / 'summary.json').stat().st_mtime_ns)
+        fingerprint = (OUTPUT / 'summary.json').stat().st_mtime_ns
+        try:
+            data = read_spark_view(OUTPUT, product, fingerprint)
+        except FileNotFoundError:
+            if kind != 'spark_zones':
+                raise
+            data = read_spark_view(OUTPUT, 'SP05_zones', fingerprint)
+            legacy_zones = True
     except (OSError, ValueError):
         st.info('Este resultado todavía no está disponible. Comprueba la salida del trabajo Spark.')
         return
@@ -567,8 +647,10 @@ def show_spark_analysis(selection):
     
     with st.container(border=True, key='results'):
         st.header(title, anchor=False)
-        kind = selection[0]
         origin = f'Fuente: Spark · {product.split("_", 1)[0]}'
+        if kind == 'spark_map':
+            show_station_map(data)
+            return
         if kind == 'spark_daily_evolution':
             if data.empty:
                 st.info('No hay datos diarios disponibles en SP03_daily.')
@@ -591,7 +673,7 @@ def show_spark_analysis(selection):
                     )
                     if zone is not None:
                         selected = selected[selected['zone_id'].eq(zone)]
-                series = daily_series(selected)
+                series = daily_series(selected.assign(source_day=pd.to_datetime(selected['source_day'])))
                 if series.empty:
                     st.info('No hay lecturas para esa combinación.')
                 else:
@@ -670,13 +752,21 @@ def show_spark_analysis(selection):
                 show_table(table)
             st.caption(origin)
             return
-        if kind in ('spark_zones', 'spark_events'):
+        if kind == 'spark_zones':
+            if legacy_zones:
+                counts = data.groupby('zone_id')['count'].sum().sort_values(ascending=False)
+                rows = [(district_label(zone), count) for zone, count in counts.items()]
+                st.caption('Lote anterior: se muestran los conteos sin puestos publicados por Spark.')
+            else:
+                ordered = data.sort_values(['activity_rank', 'zone_id'])
+                rows = [(f'{row.activity_rank}. {district_label(row.zone_id)}', row.count)
+                        for row in ordered.itertuples(index=False)]
+                st.caption('Puesto global calculado por Spark; los empates comparten puesto. Filtrar no cambia el puesto.')
+            st.caption('Solo incluye lecturas con distrito asignado. Mide actividad de lectura, no contaminación.')
+        elif kind == 'spark_events':
             counts = data.groupby('zone_id')['count'].sum().sort_values(ascending=False)
             rows = [(district_label(zone), count) for zone, count in counts.items()]
-            if kind == 'spark_events':
-                st.caption('Lecturas superiores a 2.000 veh/h con distrito asignado.')
-            else:
-                st.caption('Solo incluye lecturas con un distrito asignado. No es un ranking de contaminación.')
+            st.caption('Lecturas superiores a 2.000 veh/h con distrito asignado.')
         elif kind == 'spark_channels':
             top = data.sort_values(['count', 'channel_id'], ascending=[False, True]).head(15)
             rows = [(f'{row.station_name or row.channel_id} · {option_label((row.measurement_type, row.unit))}',
@@ -850,9 +940,11 @@ def show_tech_kpis(engine, daily):
 KPI_CATALOG = {
     'Movilidad': [
         ('Lecturas de tráfico', 'Spark'),
+        ('Pasos estimados por detectores', 'Spark'),
         ('Velocidad promedio', 'Spark'),
         ('Congestión promedio', 'Spark'),
         ('Accidentes/incidentes', 'MongoDB'),
+        ('Alertas de tráfico (demo)', 'MongoDB'),
         ('Tiempo promedio de recorrido', 'Spark'),
     ],
     'Ambiente': [
@@ -860,7 +952,7 @@ KPI_CATALOG = {
         ('PM2.5 promedio', 'Spark'),
         ('CO₂', 'Spark'),
         ('Humedad', 'Spark'),
-        ('Alertas de tráfico (demo)', 'MongoDB'),
+        ('Excedencias de PM2.5 (laboratorio)', 'Spark'),
     ],
     'Energía': [
         ('Consumo total', 'Spark'),
@@ -871,7 +963,8 @@ KPI_CATALOG = {
     ],
     'IoT': [
         ('Número de sensores', 'PostgreSQL'),
-        ('Mediciones recibidas', 'HDFS'),
+        ('Canales observados', 'Spark'),
+        ('Mediciones recibidas', 'Spark'),
         ('Sensores activos/inactivos', 'PostgreSQL'),
         ('Alertas generadas', 'MongoDB'),
         ('Datos por minuto/hora/día', 'Spark'),
@@ -880,16 +973,20 @@ KPI_CATALOG = {
 }
 
 
-KPI_MISSING = {
-    'Tiempo promedio de recorrido': 'Sin fuente: los puntos de medida no traen tiempo de recorrido.',
-    'Temperatura global promedio': 'Falta el dataset meteorológico 300352.',
-    'CO₂': 'La red de calidad del aire de Madrid no mide CO₂.',
-    'Humedad': 'Falta el dataset meteorológico 300352.',
-    'Consumo total': 'Falta el dataset de energía 300430.',
-    'Consumo promedio por zona': 'Falta el dataset de energía 300430.',
-    'Consumo por hora': 'Falta el dataset de energía 300430.',
-    'Picos de consumo': 'Falta el dataset de energía 300430.',
-    'Variación respecto al período anterior': 'Falta el dataset de energía 300430.',
+KPI_DAILY_AVERAGES = {
+    'Temperatura global promedio': ('MAD-METEO:83', 'degC'),
+    'PM2.5 promedio': ('MAD-AIR:9', 'ug/m3'),
+    'Humedad': ('MAD-METEO:86', 'percent'),
+}
+KPI_SPARK_INDICATORS = {
+    'Pasos estimados por detectores': ('estimated_vehicle_passages', 0, 'pasos',
+        'Madrid · estimación sobre los intervalos muestreados. No cuenta vehículos únicos.'),
+    'Tiempo promedio de recorrido': ('mean_travel_time', 2, 'min',
+        'Chicago · viajes de taxi de la franja publicada. No representa recorridos en Madrid.'),
+    'CO₂': ('mean_co2', 2, 'ppm', 'Mauna Loa · observatorio de referencia. No es una medición urbana de Madrid.'),
+    'Excedencias de PM2.5 (laboratorio)': ('environment_lab_alerts', 0, 'eventos',
+        'Madrid · media diaria superior a 15 µg/m³, con al menos 18 horas válidas. No son alertas oficiales.'),
+    'Canales observados': ('observed_channels', 0, 'canales', 'Madrid · canales de medición, no sensores físicos.'),
 }
 
 
@@ -900,6 +997,99 @@ def weighted_mean(frame, total_column):
     if not count:
         return None
     return frame[total_column].sum() / count
+
+
+def show_spark_indicator(name):
+    indicator, decimals, unit, caption = KPI_SPARK_INDICATORS[name]
+    st.caption(caption)
+    try:
+        frame = read_spark_view(OUTPUT, 'SP10_indicators', (OUTPUT / 'summary.json').stat().st_mtime_ns)
+    except (OSError, ValueError):
+        st.info('No hay un lote de indicadores Spark disponible.')
+        return
+    available = frame[frame['indicator'].eq(indicator) & frame['status'].eq('available') & frame['value'].notna()]
+    if available.empty:
+        st.info('Sin datos publicados para este indicador.')
+        return
+    row = available.iloc[0]
+    st.metric(name, f'{number(row["value"], decimals)} {unit}')
+    st.caption(f'Cobertura: {row["period_start"]} a {row["period_end"]} · Fuente: Spark / {row["source_id"]}')
+
+
+def show_energy_kpi(name):
+    hourly = name == 'Consumo por hora'
+    zonal = name == 'Consumo promedio por zona'
+    product = 'energy_london_hourly' if hourly else 'energy_madrid_zones' if zonal else 'energy_madrid_monthly'
+    st.caption('Londres · muestra de hogares sin distrito. Madrid solo tiene energía mensual.' if hourly
+               else 'Madrid · muestra de edificios, con cobertura variable entre meses.')
+    try:
+        frame = read_spark_view(OUTPUT, product, (OUTPUT / 'summary.json').stat().st_mtime_ns)
+    except (OSError, ValueError):
+        st.info('No hay un lote de energía publicado para este escenario.')
+        return
+    # Products are separate by contract; the panel also scopes the display by source and unit.
+    frame = frame[frame['source_id'].eq('LON-ENERGY' if hourly else 'MAD-ENERGY') & frame['unit'].eq('kWh')]
+    if frame.empty:
+        st.info('Sin datos de energía para este escenario.')
+        return
+    if hourly:
+        days = frame['hour_start_label'].str[:10]
+        selected_day = st.selectbox('Día (hora local)', sorted(days.unique()))
+        hours = frame[days.eq(selected_day)].sort_values('hour_start_label')
+        st.line_chart(hours.assign(Hora=hours['hour_start_label'].str[11:16]), x='Hora',
+                      y='total_kwh', y_label='Consumo (kWh)')
+    elif name == 'Picos de consumo':
+        peak = frame.sort_values(['total_kwh', 'period_month'], ascending=[False, True]).iloc[0]
+        st.metric(name, f'{number(peak["total_kwh"], 2)} kWh')
+        st.caption(f'Mayor total mensual publicado: {peak["period_month"]}.')
+    else:
+        month = st.selectbox('Mes de consumo', sorted(frame['period_month'].unique(), reverse=True))
+        monthly = frame[frame['period_month'].eq(month)]
+        if zonal:
+            zones = monthly['zone_id'].dropna().unique()
+            if not len(zones):
+                st.info('No hay edificios con distrito en ese mes.')
+                return
+            zone = st.selectbox('Distrito', sorted(zones, key=district_label), format_func=district_label)
+            row = monthly[monthly['zone_id'].eq(zone)].iloc[0]
+            st.metric(name, f'{number(row["mean_kwh_per_building"], 2)} kWh por edificio')
+            st.caption(f'Edificios con datos: {number(row["buildings"])}.')
+        elif name == 'Variación respecto al período anterior':
+            row = monthly.iloc[0]
+            if row['comparable'] and pd.notna(row['variation_percent']):
+                st.metric(name, f'{number(row["variation_percent"], 2)} %')
+                st.caption(f'Comparado con {row["previous_period"]}, para los mismos edificios.')
+            else:
+                st.info('No hay un mes anterior comparable para los mismos edificios.')
+        else:
+            st.metric(name, f'{number(monthly.iloc[0]["total_kwh"], 2)} kWh')
+    st.caption(f'Fuente: Spark · {product}')
+
+
+def show_iot_rates(name):
+    try:
+        frame = read_spark_view(OUTPUT, 'iot_windows_utc', (OUTPUT / 'summary.json').stat().st_mtime_ns)
+    except (OSError, ValueError):
+        st.info('No hay ventanas históricas de lecturas publicadas.')
+        return
+    by_second = name == 'Total de lecturas registradas por segundo'
+    grains = {'minuto': 'minute', 'hora': 'hour', 'día': 'day'}
+    grain = 'día' if by_second else st.selectbox('Ventana UTC', ('día', 'hora', 'minuto'))
+    frame = frame[frame['granularity'].eq(grains[grain]) & frame['data_origin'].eq('observed')]
+    frame = frame.assign(source_day=pd.to_datetime(frame['bucket_start_utc']))
+    filters = render_contextual_filters(frame, prefix='iot_rate', show_dates=True, show_zone=True,
+                                        allowed_zones=frame['zone_id'].unique())
+    frame = apply_daily_filters(frame, filters)
+    windows = frame.groupby('bucket_start_utc', as_index=False).agg(count=('count', 'sum'),
+                                                                   seconds=('bucket_seconds', 'first'))
+    if windows.empty:
+        st.info('No hay lecturas para esos filtros.')
+        return
+    denominator = windows['seconds'].sum() if by_second else len(windows)
+    rate = number(windows['count'].sum() / denominator, 4 if by_second else 2)
+    unit = 's' if by_second else grain
+    st.metric(name, f'{rate} lecturas/{unit}')
+    st.caption(f'Fuente: Spark · {number(len(windows))} ventanas UTC con datos. Tasa histórica; no mide la velocidad de ingestión.')
 
 
 def show_mobility_average(name):
@@ -940,7 +1130,7 @@ def compute_kpi_value(domain, kpi_name, source_engine, daily):
         try:
             cov = incident_coverage()
             if not cov:
-                return '0'
+                return 'Sin datos en la carga actual'
             first, last, _ = cov
             rows = incidents_by_category(first, last, None)
             return number(sum(r['count'] for r in rows))
@@ -949,7 +1139,7 @@ def compute_kpi_value(domain, kpi_name, source_engine, daily):
 
    
 
-    if domain == 'Ambiente' and kpi_name == 'Alertas de tráfico (demo)':
+    if domain == 'Movilidad' and kpi_name == 'Alertas de tráfico (demo)':
         try:
             rows = mongo_queries.query('MG05')
             return number(sum(int(row.get('count', 0)) for row in (rows or [])))
@@ -959,12 +1149,10 @@ def compute_kpi_value(domain, kpi_name, source_engine, daily):
             return 'No disponible'
 
 
-    if domain == 'Ambiente' and kpi_name == 'PM2.5 promedio' and not daily.empty:
-        sub = daily[daily['measurement_type'].eq('MAD-AIR:9')]
-        if sub.empty:
-            return 'Sin datos en la carga actual'
-        series = daily_series(sub)
-        return f"{number(series['total_value'].sum() / series['count'].sum(), 2)} µg/m³"
+    if kpi_name in KPI_DAILY_AVERAGES:
+        _, unit = KPI_DAILY_AVERAGES[kpi_name]
+        mean = weighted_mean(daily, 'total_value')
+        return f'{number(mean, 2)} {UNITS[unit]}' if mean is not None else 'Sin datos en la carga actual'
 
     if domain == 'IoT' and kpi_name == 'Mediciones recibidas':
         if not daily.empty:
@@ -996,19 +1184,9 @@ def compute_kpi_value(domain, kpi_name, source_engine, daily):
             )
             return number(int(total_alerts))
         except mongo_queries.DemoNotLoaded:
-            return '0 (demo no cargada)'
+            return 'Demo no cargada'
         except (OSError, RuntimeError, PyMongoError):
             return 'No disponible'
-
-    if domain == 'IoT' and kpi_name == 'Datos por minuto/hora/día' and not daily.empty:
-        days = daily['source_day'].nunique()
-        total = int(daily['count'].sum())
-        return f"{number(total / max(days, 1), 0)} / día"
-
-    if domain == 'IoT' and kpi_name == 'Total de lecturas registradas por segundo' and not daily.empty:
-        seconds = max(daily['source_day'].nunique() * 86400, 1)
-        total = int(daily['count'].sum())
-        return f"{number(total / seconds, 4)} lect/s"
 
     return f'Sin datos cargados ({source_engine})'
 
@@ -1022,33 +1200,35 @@ def show_kpi_explorer(daily):
     selected_kpi = col_kpi.selectbox('KPI', kpi_names, key='kpi_item')
     source_engine = source_map[selected_kpi]
 
-    uses_daily = selected_kpi in {
-        'Lecturas de tráfico',
-        'PM2.5 promedio',
-        'Mediciones recibidas',
-        'Datos por minuto/hora/día',
-        'Total de lecturas registradas por segundo',
-    }
-
     with st.container(border=True, key='results'):
         st.header(selected_kpi, anchor=False)
         st.caption(f'Dominio: {domain}')
-        if selected_kpi in KPI_MISSING:
-            st.info(KPI_MISSING[selected_kpi])
+        if selected_kpi in KPI_SPARK_INDICATORS:
+            show_spark_indicator(selected_kpi)
+            return
+        if domain == 'Energía':
+            show_energy_kpi(selected_kpi)
+            return
+        if selected_kpi in ('Datos por minuto/hora/día', 'Total de lecturas registradas por segundo'):
+            show_iot_rates(selected_kpi)
             return
         if selected_kpi in ('Velocidad promedio', 'Congestión promedio'):
             show_mobility_average(selected_kpi)
             return
 
         scoped_daily = daily
-        if uses_daily and not daily.empty:
+        if selected_kpi in KPI_DAILY_AVERAGES and not daily.empty:
+            kind, unit = KPI_DAILY_AVERAGES[selected_kpi]
+            scoped_daily = daily[daily['measurement_type'].eq(kind) & daily['unit'].eq(unit)]
+            st.caption('Madrid · promedio ponderado por lecturas, sin atribución por distrito.')
+        if selected_kpi in ('Lecturas de tráfico', 'Mediciones recibidas') or selected_kpi in KPI_DAILY_AVERAGES:
             k_filters = render_contextual_filters(
-                daily,
+                scoped_daily,
                 prefix=f'kpi_{domain}_{selected_kpi}',
                 show_dates=True,
-                show_zone='zone_id' in daily.columns and not daily['zone_id'].dropna().empty,
+                show_zone='zone_id' in scoped_daily.columns and not scoped_daily['zone_id'].dropna().empty,
             )
-            scoped_daily = apply_daily_filters(daily, k_filters)
+            scoped_daily = apply_daily_filters(scoped_daily, k_filters)
 
         with st.container(key='metrics'):
             st.metric(selected_kpi, compute_kpi_value(domain, selected_kpi, source_engine, scoped_daily))
@@ -1056,6 +1236,10 @@ def show_kpi_explorer(daily):
             st.caption('Cantidad de lecturas de intensidad, no de vehículos.')
         if selected_kpi == 'Alertas de tráfico (demo)':
             st.caption('Suma por distrito de la regla demo MG05 (intensidad superior a 2.000 veh/h). No son alertas ambientales.')
+        if selected_kpi == 'Alertas generadas':
+            st.caption('Eventos de la regla demo MG05; no son alertas emitidas por un sistema de ingestión.')
+        if selected_kpi in ('Número de sensores', 'Sensores activos/inactivos'):
+            st.caption('Inventario administrativo sintético; no acredita identidad ni actividad de dispositivos físicos.')
         st.caption(f'Fuente: {source_engine}')
 
 def apply_daily_filters(df, dyn_filters):
@@ -1201,6 +1385,8 @@ def main():
     )
 
     if view_mode == 'KPI':
+        if sample:
+            st.info('Estás viendo una muestra del conjunto de datos')
         show_kpi_explorer(daily)
         return
 

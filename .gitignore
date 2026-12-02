@@ -1,7 +1,6 @@
 # Entorno local y secretos
 .env
 .env.*
-!.env.example
 
 # Datos locales (Docker usa volúmenes con nombre)
 data/*
@@ -43,6 +42,8 @@ docker-volumes/
 tmp/
 temp/
 .cache/
+# Fuente de uso local: la licencia no permite redistribuirla.
+Vercetti-Regular.woff2
 *.pem
 *.key
 *.p12

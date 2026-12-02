@@ -10,9 +10,10 @@ from pathlib import Path
 import time
 
 from pymongo import MongoClient, InsertOne, UpdateOne
+from pymongo.errors import ConnectionFailure, OperationFailure
 from pymongo.write_concern import WriteConcern
 
-from final.manage import DEFAULT_GENERATION
+from final.manage import DEFAULT_GENERATION, wait_until
 
 ROOT = Path(__file__).resolve().parents[1]
 V2 = ROOT / 'research/datasets/private_results/expanded-v2-2025-01'
@@ -25,37 +26,71 @@ def password():
     return (ROOT / '.cache/final-password').read_text().strip()
 
 
-def client(port=57027):
+def replica_ports():
+    return (int(os.environ.get('SMARTCITY_MONGO1_PORT', '57027')),
+            int(os.environ.get('SMARTCITY_MONGO2_PORT', '57028')))
+
+
+def client(port=None):
+    if port is None:
+        port = replica_ports()[0]
     return MongoClient('127.0.0.1', port, username='admin', authSource='admin',
                        directConnection=True, serverSelectionTimeoutMS=5000,
                        connectTimeoutMS=5000, **{'password': password()})
 
 
 def primary():
-    for port in (57027, 57028):
+    for port in replica_ports():
         connection = client(port)
         try:
             if connection.admin.command('hello')['isWritablePrimary']:
                 return connection
-        except Exception:
+        except ConnectionFailure:
             connection.close()
             continue
+        except OperationFailure:
+            connection.close()
+            raise
         connection.close()
     raise RuntimeError('No primary available in the two owned local ports')
 
 
-def initialize():
-    with client() as connection:
-        try:
-            connection.admin.command('replSetGetStatus')
-            return {'already_initialized': True}
-        except Exception as exc:
-            if getattr(exc, 'code', None) != 94:
-                raise
-        return connection.admin.command('replSetInitiate', {'_id': 'scfinal', 'members': [
-            {'_id': 0, 'host': 'mongo1:27017', 'priority': 2},
-            {'_id': 1, 'host': 'mongo2:27017'},
-            {'_id': 2, 'host': 'mongo-arbiter:27017', 'arbiterOnly': True}]})
+def initialize(timeout=180):
+    config = {'_id': 'scfinal', 'members': [
+        {'_id': 0, 'host': 'mongo1:27017', 'priority': 2},
+        {'_id': 1, 'host': 'mongo2:27017'},
+        {'_id': 2, 'host': 'mongo-arbiter:27017', 'arbiterOnly': True}]}
+    initiated = False
+
+    def replica_ready():
+        nonlocal initiated
+        with client() as connection:
+            try:
+                status = connection.admin.command('replSetGetStatus')
+            except ConnectionFailure:
+                return None
+            except OperationFailure as exc:
+                if exc.code != 94:  # NotYetInitialized
+                    raise
+                try:
+                    connection.admin.command('replSetInitiate', config)
+                    initiated = True
+                except ConnectionFailure:
+                    return None
+                except OperationFailure as retry:
+                    if retry.code not in (23, 74):  # AlreadyInitialized or quorum NodeNotFound
+                        raise
+                return None
+        expected = {member['host'] for member in config['members']}
+        if status['set'] != config['_id'] or {member['name'] for member in status['members']} != expected:
+            raise ValueError('Existing MongoDB replica set differs; use a separate Compose project')
+        roles = sorted(member['stateStr'] for member in status['members'] if member['health'] == 1)
+        if roles == ['ARBITER', 'PRIMARY', 'SECONDARY']:
+            return roles
+        return None
+
+    roles = wait_until(replica_ready, 'MongoDB PRIMARY, SECONDARY and ARBITER', timeout)
+    return {'status': 'READY', 'already_initialized': not initiated, 'members': roles}
 
 
 def load(generation):

@@ -1,17 +1,17 @@
 // Práctica básica. Sin GUARDAR=true no modifica nada.
-// Usa una colección separada y copias de tres lecturas reales ya presentes.
+// Ejecutar en smartcity_final. Usa una colección separada y tres lecturas del lote.
 if (typeof GUARDAR === 'undefined' || GUARDAR !== true) {
   print('Solo revisión. Para practicar CRUD debes indicar GUARDAR=true explícitamente.');
 } else {
   const base = db;
-  const ejemplos = base.readings.find().sort({ _id: 1 }).limit(3).toArray();
+  const ejemplos = base.observations.find().sort({ _id: 1 }).limit(3).toArray();
   if (ejemplos.length !== 3) {
     throw new Error('Se necesitan tres lecturas reales; no se inventarán registros.');
   }
   if (base.getCollectionNames().includes('practica_crud')) {
     throw new Error('practica_crud ya existe. No se borra trabajo previo.');
   }
-  const cantidadOriginal = base.readings.countDocuments({});
+  const cantidadOriginal = base.observations.countDocuments({});
 
   // Quitar los IDs locales para que MongoDB cree otros en la colección de práctica.
   for (const ejemplo of ejemplos) {
@@ -51,11 +51,11 @@ if (typeof GUARDAR === 'undefined' || GUARDAR !== true) {
   if (borrado.deletedCount !== 1 || practica.countDocuments({}) !== 2) {
     throw new Error('El resultado del borrado no coincide.');
   }
-  if (base.readings.countDocuments({}) !== cantidadOriginal) {
+  if (base.observations.countDocuments({}) !== cantidadOriginal) {
     throw new Error('No se deben modificar las lecturas originales.');
   }
 
   // Solo se borra la colección que este archivo acaba de crear.
   practica.drop();
-  print('CRUD_BASICO_PASS: práctica terminada, sin cambiar readings.');
+  print('CRUD_BASICO_PASS: práctica terminada, sin cambiar observations.');
 }

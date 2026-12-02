@@ -1,0 +1,84 @@
+# Reproducir el laboratorio
+
+## Requisitos
+
+Necesitás Docker con Compose v2 (`up --wait`), Python 3.11 o posterior, `unzip` y
+acceso al [paquete de datos](paquete-de-datos.md). Ejecutá desde la
+raíz. La ruta distribuida usa Java y Spark 3.5.6 de la imagen; no requiere Java
+instalado en el host. Reservá al menos 35 GiB libres como margen operativo para
+la primera corrida (más las imágenes si faltan). Conviene tener 16 GiB de RAM y
+ejecutar los trabajos Hadoop de forma secuencial.
+
+## Preparar y procesar el lote
+
+```bash
+python3 -m venv .venv-final
+source .venv-final/bin/activate
+python -m pip install -r final/requirements.txt
+
+export COMPOSE_PROJECT_NAME=smartcity-entrega-lab
+mkdir -p data/releases data/reportes-local
+ZIP="${ZIP:-data/releases/SmartCity_DATASET_COMPLETO_PRIVADO.zip}"
+V2=research/datasets/private_results/expanded-v2-2025-01
+# Colocá el paquete autorizado en "$ZIP" y verificá su SHA-256 antes de extraer.
+unzip -n "$ZIP" "$V2/*"
+
+# Espera HDFS, los dos DataNodes, los dos workers Spark, PostgreSQL y el primario de MongoDB.
+python -m final.manage up
+python -m final.manage status
+python -m final.prepare --archive "$ZIP" --v2 "$V2" --include-meteo --output data/final
+python -m final.manage upload --report data/reportes-local/upload.json
+python -m final.manage demo-hdfs --report data/reportes-local/hdfs-demo.json
+python -m final.manage batch --report data/reportes-local/batch.json
+python -m final.manage batch-activity --report data/reportes-local/batch-activity.json
+python -m final.manage batch-analytics --report data/reportes-local/batch-analytics.json
+python -m final.manage spark-check-inputs --report data/reportes-local/input-hdfs-sha.json
+python -m final.manage spark --spark-event-log --report data/reportes-local/spark.json
+python -m final.postgres
+python -m final.postgres_normalized
+python -m final.mongo load --report data/reportes-local/mongo.json
+python -m final.mongo load-incidents --report data/reportes-local/incidents.json
+python -m final.mongo_queries
+python -m final.verify --report data/reportes-local/verify.json
+python - <<'PY' > data/reportes-local/batch-analytics.tsv
+import json
+from final.manage import hdfs
+
+with open('data/reportes-local/batch-analytics.json') as report:
+    print(hdfs('dfs', '-cat', json.load(report)['result_pattern']), end='')
+PY
+python -m final.verify_spark --generation data/final --spark-output data/spark-cluster \
+  --hadoop-report data/reportes-local/batch-analytics.json \
+  --hadoop-tsv data/reportes-local/batch-analytics.tsv --verify-hadoop-hdfs
+streamlit run final/dashboard.py
+```
+
+## Reusar y detener el laboratorio
+
+Conservá el mismo `COMPOSE_PROJECT_NAME`, puertos y secretos para usar un laboratorio
+ya creado. Los valores por defecto, todos publicados en `127.0.0.1`, son:
+`SMARTCITY_POSTGRES_PORT=55446`, `SMARTCITY_MONGO1_PORT=57027`,
+`SMARTCITY_MONGO2_PORT=57028`, `SMARTCITY_HDFS_UI_PORT=19870` y
+`SMARTCITY_SPARK_UI_PORT=18080`. Si alguno está ocupado, exportá otros
+valores **antes** de arrancar y usá el mismo entorno para los clientes Python y el panel.
+No reutilicés el nombre o el puerto de otra instalación.
+
+`up` puede repetirse sobre el mismo proyecto; `ready` verifica un laboratorio ya
+arrancado y completa la inicialización de MongoDB si falta. Para equipos lentos,
+`up --wait-timeout 300` amplía el tiempo de espera por fase. Si falla, revisá
+`status`, los logs del proyecto y `ready`; no borres volúmenes ni cambies sus
+secretos. Las contraseñas/llave generadas quedan en `.cache/`; si usás
+`SMARTCITY_FINAL_PASSWORD` o `SMARTCITY_REPL_KEY`, conservá los mismos valores
+en el mismo proyecto. Spark usa UID/GID del usuario local por defecto; si los
+sobrescribís con `SMARTCITY_UID` y `SMARTCITY_GID`, deben poder leer/escribir los
+directorios montados de `data/`.
+
+Los comandos de cálculo no sobrescriben generaciones, informes ni un histórico
+HDFS preexistente. Para ejecutar otro lote completo, usá **otra copia de trabajo
+y otro proyecto Compose**, con puertos libres. Para detener solo el laboratorio
+de esta sesión, `python -m final.manage stop` conserva sus contenedores y volúmenes.
+Hadoop Streaming usa MapReduce **local** y lee HDFS replicado; Spark sí utiliza
+los dos workers del laboratorio. Ambos nodos de HDFS y los dos workers comparten host.
+
+Los escenarios de energía, geografía, CO₂ y recorridos se preparan por separado.
+Ver [fuentes y ejecución](fuentes-complementarias.md).
