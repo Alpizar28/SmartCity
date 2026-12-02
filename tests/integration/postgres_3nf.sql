@@ -44,8 +44,8 @@ BEGIN
     EXCEPTION WHEN unique_violation THEN NULL;
     END;
     BEGIN
-        INSERT INTO smartcity.locations(location_id, zone_id)
-        VALUES ('test-location-invalid', 'test-zone-absent');
+        INSERT INTO smartcity.locations(location_id, zone_id, coordinate_crs)
+        VALUES ('test-location-invalid', 'test-zone-absent', 'unknown');
         RAISE EXCEPTION 'Se aceptó una zona inexistente';
     EXCEPTION WHEN foreign_key_violation THEN NULL;
     END;
