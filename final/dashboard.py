@@ -1250,7 +1250,7 @@ def show_kpi_explorer(daily):
 def apply_daily_filters(df, dyn_filters):
     if df is None or df.empty:
         return pd.DataFrame() if df is None else df
-    out = df.copy()
+    out = df
     dr = dyn_filters.get('date_range')
     if isinstance(dr, (list, tuple)) and len(dr) == 2:
         start_ts = pd.Timestamp(dr[0]).normalize()
@@ -1261,12 +1261,6 @@ def apply_daily_filters(df, dyn_filters):
         out = out[out['zone_id'].astype(str).eq(str(dyn_filters['zone']))]
     if dyn_filters.get('measurement') and dyn_filters['measurement'] != 'Todas' and 'measurement_type' in out.columns:
         out = out[out['measurement_type'].eq(dyn_filters['measurement'])]
-    vr = dyn_filters.get('value_range')
-    if vr and len(vr) == 2 and 'count' in out.columns and 'total_value' in out.columns:
-        safe_count = out['count'].replace(0, pd.NA)
-        means = pd.to_numeric(out['total_value'] / safe_count, errors='coerce')
-        mask = means.between(vr[0], vr[1], inclusive='both').fillna(False)
-        out = out[mask]
     return out
 
 
@@ -1277,18 +1271,12 @@ def render_contextual_filters(
     show_dates=False,
     show_zone=False,
     show_measurement=False,
-    show_value_range=False,
-    allowed_measurements=None,
     allowed_zones=None,
 ):
     filters = {
         'date_range': (),
         'zone': None,
         'measurement': 'Todas',
-        'sensor': None,
-        'event_type': 'Todos',
-        'source': 'Todas',
-        'value_range': None,
     }
     if daily is None or daily.empty:
         return filters
@@ -1300,8 +1288,6 @@ def render_contextual_filters(
         controls.append('zone')
     if show_measurement:
         controls.append('measurement')
-    if show_value_range:
-        controls.append('value_range')
 
     if not controls:
         return filters
@@ -1340,9 +1326,8 @@ def render_contextual_filters(
             idx += 1
 
         if 'measurement' in controls:
-            m_keys = allowed_measurements if allowed_measurements is not None else [
-                m for m in MEASUREMENTS.keys() if m in set(daily['measurement_type'].dropna())
-            ]
+            available = set(daily['measurement_type'].dropna())
+            m_keys = [measurement for measurement in MEASUREMENTS if measurement in available]
             type_options = ['Todas', *m_keys]
             filters['measurement'] = cols[idx].selectbox(
                 'Tipo de medición',
@@ -1350,26 +1335,12 @@ def render_contextual_filters(
                 format_func=lambda m: 'Todas las mediciones' if m == 'Todas' else measurement_label(m),
                 key=f'{prefix}_measurement',
             )
-            idx += 1
-
-        if 'value_range' in controls and 'total_value' in daily.columns and 'count' in daily.columns:
-            valid_means = (daily['total_value'] / daily['count'].replace(0, pd.NA)).dropna()
-            if not valid_means.empty:
-                v_min, v_max = float(valid_means.min()), float(valid_means.max())
-                if v_min < v_max:
-                    filters['value_range'] = cols[idx].slider(
-                        'Rango promedio',
-                        min_value=round(v_min, 2),
-                        max_value=round(v_max, 2),
-                        value=(round(v_min, 2), round(v_max, 2)),
-                        key=f'{prefix}_value_range',
-                    )
 
     return filters
 
+
 def main():
-    st.set_page_config(page_title='SmartCity · Madrid', page_icon="🏙️",
- layout='wide')
+    st.set_page_config(page_title='SmartCity · Madrid', page_icon='🏙️', layout='wide')
     st.html(STYLE)
     with st.container(key='intro'):
         st.html('<p class="city">Madrid, España</p>')

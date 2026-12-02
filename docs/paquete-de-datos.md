@@ -42,14 +42,11 @@ Para habilitar la evaluación, la persona responsable de datos debe:
 
 ## Verificación y preparación
 
-Para verificar la **copia de referencia** ya autorizada, desde la raíz:
+Para cotejar la **copia de referencia** antes de seguir la [guía del laboratorio](reproducir-laboratorio.md), desde la raíz:
 
 ```bash
 ZIP=data/releases/SmartCity_DATASET_COMPLETO_PRIVADO.zip
-V2=research/datasets/private_results/expanded-v2-2025-01
 printf '%s  %s\n' 320ab836156e8f67235cc072108ae910551df216242ed99f48e32cda8697a76d "$ZIP" | sha256sum -c -
-unzip -n "$ZIP" "$V2/*"
-python -m final.prepare --archive "$ZIP" --v2 "$V2" --include-meteo --output data/final
 ```
 
 Para el ZIP de evaluación, usar su nombre y SHA-256 aprobados en vez de los

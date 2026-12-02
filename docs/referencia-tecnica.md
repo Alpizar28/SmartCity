@@ -98,3 +98,23 @@ Los [experimentos](comparacion-de-motores.md) explican la selección de motores 
 - **Hadoop y Spark:** en la [guía del laboratorio](reproducir-laboratorio.md) están los comandos para generar evidencia HDFS, MapReduce, Spark y el cotejo de resultados.
 
 Las versiones anteriores del entorno y de los validadores se pueden consultar en el historial de Git (`fea8a9a`). En `sprint1/` solo queda el [preparador v2](../sprint1/basico/preparar_v2.py): el manifiesto sellado exige su ruta y su SHA-256 originales.
+
+### Resultados de referencia
+
+| Componente | Resultado medido el 1 de diciembre de 2026 (Costa Rica) |
+| --- | --- |
+| Preparación | 3.128.152 observaciones reales únicas: 1.795.027 de aire, 676.195 de meteorología y 656.930 de tráfico de enero de 2025. JSONL de 4.127.796.031 bytes, SHA-256 `f4d042f13e04dab2ca92c0b66cf7a4e90bbb12d8f1da6bf74c8b2b7549c75199`. Se excluyeron 91.959 duplicados del lote de aire v2 ya representados en el histórico. |
+| PostgreSQL | PG01–PG10 e integridad en 3FN con 748.889 lecturas reales; en la base analítica, 205.828 filas horarias y 8.586 diarias representan la generación Spark. |
+| MongoDB | 3.128.152 documentos en dos miembros de datos y un árbitro; 14.388 incidentes desidentificados. MG10: 29 canales, 10.841 excedencias, máximo 20.969 veh/h; las 32 lecturas iguales a 2.000 no se incluyen. |
+| Hadoop | `fsck` verificó dos bloques con dos réplicas y sin bloques faltantes o corruptos para 66.000 lecturas. En el lote completo **desde archivo local**, MapReduce obtuvo 17,07 °C sobre 353.694 lecturas y 10.841 eventos en 14 distritos. |
+| Spark | 3.128.152 entradas desde archivo local, 32 productos Parquet, dos workers en un host. La correlación NO₂–ozono fue −0,650215 sobre 186.110 pares; la comparación interanual usó 700.295 pares únicos. |
+| Validación | `final.verify` cotejó los 14 grupos de MapReduce local, 31 grupos diarios de NO₂ y 682 de tráfico; `final.verify_spark` comprobó los productos Parquet y las cifras de temperatura, energía y suplementos. Firefox verificó PG01–PG10, MG01–MG10 y SP01–SP10, la franja horaria y el mapa de 234 estaciones. |
+
+El lote masivo aún debe reproducirse con los cuatro motores en el mismo Compose y Spark leyendo de HDFS; el paquete de evaluación requiere acceso institucional. Los dispositivos físicos no se deducen de canales. Los indicadores de CO₂ de Mauna Loa, recorridos de Chicago y energía horaria de Londres conservan sus ámbitos; no estiman los respectivos indicadores de Madrid. Las alertas ambientales son excedencias académicas de PM2.5. El [desglose de requisitos, consultas, fórmulas y evidencias](https://github.com/Alpizar28/SmartCity/blob/3fb2d9bbcb6f3255f2cf4a7db6ae44298edd4819/docs/auditoria-de-entrega.md) se conserva en el historial.
+
+### Demostración en vivo
+
+1. Con el lote cargado según la [guía](reproducir-laboratorio.md), ejecutar `python -m final.manage ready` y abrir el dashboard. Distinguir dispositivos, canales y estaciones.
+2. Mostrar PG08 (CTE y ventana), PG09 (vista), PG10 (función) y MG10 con umbral estricto. Usar MG08 para distinguir incidentes de alertas de laboratorio.
+3. Ejecutar `python -m final.manage demo-hdfs --report data/reportes-local/demo-defensa.json` con un nombre nuevo. Mostrar `dfsadmin -report`, `fsck` y la temperatura publicada por Hadoop. Explicar por qué dos réplicas en el mismo host no equivalen a dos máquinas.
+4. Mostrar el resumen y las tareas por executor de Spark, SP03–SP10, los filtros y el mapa con cartografía preparada. Cerrar con la [comparación de motores](comparacion-de-motores.md) y explicar qué cambiaría al aumentar el volumen: bloques y réplicas, particiones, espacio de shuffle y concurrencia de consultas.
