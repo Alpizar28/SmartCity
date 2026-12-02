@@ -9,6 +9,18 @@ instalado en el host. Reservá al menos 35 GiB libres como margen operativo para
 la primera corrida (más las imágenes si faltan). Conviene tener 16 GiB de RAM y
 ejecutar los trabajos Hadoop de forma secuencial.
 
+## Descargar el ZIP y preparar el entorno
+
+Para reproducir el laboratorio desde cero, usá una copia nueva del repositorio y un proyecto Compose sin volúmenes previos:
+
+```bash
+git clone https://github.com/Alpizar28/SmartCity.git
+cd SmartCity
+mkdir -p data/releases data/reportes-local
+```
+
+Descargá el [ZIP de evaluación](https://drive.google.com/file/d/1psHuNG7kU5ggsYXDYQ2e4VTXobb_O3IO/view?usp=sharing) en `data/releases/` y seguí el [paso de verificación del SHA-256](paquete-de-datos.md#verificación-del-zip) para crear el archivo `.zip.sha256`. Si ya hay otro laboratorio corriendo, elegí un [nombre de proyecto y puertos distintos](#reusar-y-detener-el-laboratorio).
+
 ## Preparar y procesar el lote
 
 ```bash
@@ -18,9 +30,10 @@ python -m pip install -r laboratorio/requirements.txt
 
 export COMPOSE_PROJECT_NAME=smartcity-entrega-lab
 mkdir -p data/releases data/reportes-local
-ZIP="${ZIP:-data/releases/SmartCity_DATASET_COMPLETO_PRIVADO.zip}"
+ZIP="${ZIP:-data/releases/SmartCity_DATASET_EVALUACION_PRIVADO.zip}"
 V2=research/datasets/private_results/expanded-v2-2025-01
-# Colocá el paquete autorizado en "$ZIP" y cotejá el SHA-256 publicado.
+# Colocá el paquete autorizado y su archivo .zip.sha256 en el mismo directorio.
+(cd "$(dirname "$ZIP")" && sha256sum -c "$(basename "$ZIP").sha256")
 unzip -tq "$ZIP"
 unzip -n "$ZIP" "$V2/*"
 
@@ -42,6 +55,7 @@ python -m sprint1.almacenamiento.mongo load --report data/reportes-local/mongo.j
 python -m sprint1.almacenamiento.mongo load-incidents --report data/reportes-local/incidents.json
 python -m sprint1.consultas.mongo_queries
 python -m laboratorio.verificacion.verify --report data/reportes-local/verify.json
+python -m laboratorio.verificacion.compare
 python - <<'PY' > data/reportes-local/batch-analytics.tsv
 import json
 from laboratorio.manage import hdfs
@@ -54,6 +68,13 @@ python -m sprint2.verificacion.verify_spark --generation data/final --spark-outp
   --hadoop-tsv data/reportes-local/batch-analytics.tsv --verify-hadoop-hdfs
 python -m streamlit run laboratorio/dashboard.py --server.address 127.0.0.1
 ```
+
+## Comprobar la reproducción
+
+- `laboratorio.verificacion.compare` debe indicar `PASS`: **3.128.152 observaciones** y **14 grupos** por fuente, tipo y unidad cotejados en los cuatro motores.
+- `sprint2.verificacion.verify_spark` debe informar **25 productos Parquet** para el lote central, temperatura cotejada con Hadoop y `hdfs_bytes_verified` para su TSV.
+- Abrí [el dashboard local](http://127.0.0.1:8501) y elegí **Consultar por → Tecnología**. Revisá `PG01–PG10`, `MG01–MG10`, las cinco consultas de Hadoop y las vistas `SP01–SP10`. **Consultar por → KPI → Movilidad** muestra velocidad promedio (`SP11`) y congestión promedio (`SP12`).
+- El lote observado identifica canales, no dispositivos físicos. En las consultas de sensores, el dashboard muestra datos sintéticos donde corresponde o el resultado por canal.
 
 ## Reusar y detener el laboratorio
 

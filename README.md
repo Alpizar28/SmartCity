@@ -4,9 +4,10 @@ Proyecto de Bases de Datos (TEC): aire, tráfico y meteorología de Madrid con P
 
 ## Ejecutar el proyecto
 
-1. Usá Python 3.11 o posterior, Docker Compose v2 y el [ZIP privado autorizado](docs/paquete-de-datos.md).
-2. Seguí la [guía desde cero](docs/reproducir-laboratorio.md) para cargar el esquema y las consultas del Sprint 1, preparar el lote del Sprint 2 y validar los resultados.
-3. Abrí `python -m streamlit run laboratorio/dashboard.py --server.address 127.0.0.1`. Para detener solo el laboratorio, usá `python -m laboratorio.manage stop` con el mismo nombre de proyecto.
+1. Cloná el repositorio y entrá a `SmartCity/`. Necesitás Python 3.11 o posterior, Docker con Compose v2, `unzip` y espacio libre para los datos y los volúmenes.
+2. Descargá el [ZIP reducido de evaluación](https://drive.google.com/file/d/1psHuNG7kU5ggsYXDYQ2e4VTXobb_O3IO/view?usp=sharing), guardalo en `data/releases/` y [verificá su SHA-256](docs/paquete-de-datos.md#verificación-del-zip).
+3. Seguí la [guía desde cero](docs/reproducir-laboratorio.md) para generar el lote, ejecutarlo en los cuatro motores y comprobar los resultados.
+4. Abrí el [dashboard local](http://127.0.0.1:8501) y elegí **Consultar por → Tecnología** para ver PostgreSQL, MongoDB, Spark o Hadoop.
 
 ## Dónde encontrar cada cosa
 
