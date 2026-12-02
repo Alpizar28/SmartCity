@@ -13,6 +13,17 @@
 | Analítica | Consultas interactivas y agregados materializados | Filtrado y agregación sobre documentos | Conteos, ranking y estadísticas batch de bajo nivel | Transformaciones, correlaciones, ventanas y estimaciones |
 | Integridad | PK, FK, CHECK, UNIQUE y triggers | Validadores, índices únicos y consistencia de escritura | Integridad de archivos y réplicas; reglas de negocio en el ETL | Valida entradas y coteja resultados; no es el almacén transaccional |
 
+## Cotejo de auditoría con 66.000 observaciones
+
+La misma selección determinista de 66.000 filas de aire del inicio del JSONL, sin índices de agrupación, produjo las mismas claves y conteos en los cuatro motores y en Python. PostgreSQL 16.15 consultó una tabla temporal de tres campos; MongoDB 7.0.16, una colección aislada de tres campos; Hadoop 3.4.1, el JSONL en HDFS; Spark 3.5.6, el mismo JSONL en archivo local con proyección de las tres columnas y `local[1]`. El host tenía 8 CPU lógicas y 15 GiB de RAM. Los tiempos incluyen consulta y recuperación ya iniciados los servicios; no incluyen transferencia o carga. Se hicieron tres lecturas consecutivas en PostgreSQL, MongoDB y Spark y una corrida Hadoop. Había carga concurrente, las cachés no se vaciaron y Hadoop/Spark leyeron JSONL más ancho: los tiempos acreditan la operación realizada, no un ranking controlado de latencia.
+
+| Motor | Lecturas, segundos | Mediana |
+| --- | --- | ---: |
+| PostgreSQL | 0,196; 0,202; 0,132 | 0,196 |
+| MongoDB | 1,189; 0,428; 0,426 | 0,428 |
+| Spark | 52,085; 7,609; 7,235 | 7,609 |
+| Hadoop | Una corrida cotejada; no se comparó la latencia | — |
+
 ## Evidencia histórica de laboratorio
 
 Las dos tablas siguientes documentan las corridas anteriores conservadas por el equipo. Los tiempos y la topología observada no corresponden a una medida nueva de la auditoría.

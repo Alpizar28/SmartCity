@@ -39,7 +39,7 @@ erDiagram
     ZONA o|--o{ UBICACION : contiene
     UBICACION o|--o{ ESTACION : localiza
     ESTACION ||--o{ CANAL : identifica
-    ESTACION o|--o{ SENSOR : aloja
+    ESTACION ||--o{ SENSOR : aloja
     CATEGORIA ||--o{ TIPO_SENSOR : clasifica
     TIPO_SENSOR o|--o{ SENSOR : describe
     ORGANISMO o|--o{ SENSOR : administra
