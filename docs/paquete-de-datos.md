@@ -3,7 +3,7 @@
 ## Copia usada como referencia
 
 - **Archivo y ruta relativa:** `data/releases/SmartCity_DATASET_COMPLETO_PRIVADO.zip`.
-- **Versión identificable:** respaldo privado sellado el `2026-10-28T00:38:22.472478+00:00`; contiene la preparación `expanded-v2-2025-01` con contrato `madrid-draft-v2`. `final.prepare` genera una proyección nueva `smartcity-analytics-v1`.
+- **Versión identificable:** respaldo privado sellado el `2026-10-28T00:38:22.472478+00:00`; contiene la preparación `expanded-v2-2025-01` con contrato `madrid-draft-v2`. `sprint2.preparacion.prepare` genera una proyección nueva `smartcity-analytics-v1`.
 - **SHA-256:** `320ab836156e8f67235cc072108ae910551df216242ed99f48e32cda8697a76d`.
 - **Tamaño:** 729.101.163 bytes comprimidos, 3.322.399.529 bytes lógicos sin comprimir, 479 entradas. No equivale a bytes de observaciones únicas; incluye originales y derivados.
 - **Estructura:** `DATASET_COMPLETO_manifest.json` (ruta, bytes y SHA-256), `DATASET_COMPLETO_LEER_PRIMERO.md`, `research/datasets/raw/`, y lotes `research/datasets/private_results/`. Para Sprint 2 se usa el directorio v2 sellado y los miembros raw de aire y, con `--include-meteo`, meteorología. Tráfico de enero de 2025 entra del lote v2. PostgreSQL normalizado requiere **todos** los archivos del subdirectorio v2 (incluidas cuarentena, incidentes, semilla y ledger) para comprobar integridad antes de cargar.
@@ -57,7 +57,7 @@ la [guía del laboratorio](reproducir-laboratorio.md). El responsable de datos d
 su archivo `.zip.sha256` por el canal privado del curso; desde `data/releases/`,
 verificá ambos con `sha256sum -c SmartCity_DATASET_EVALUACION_PRIVADO.zip.sha256`.
 
-No es necesario extraer todos los originales: `final.prepare` abre
+No es necesario extraer todos los originales: `sprint2.preparacion.prepare` abre
 directamente el CSV de aire y meteo contenidos en el ZIP y coteja sus hashes.
 Mantener el v2 y salidas privadas ignorados por Git. Se necesitan varios GiB
 durante preparación y más para HDFS (factor 2), Docker, Parquet, MongoDB

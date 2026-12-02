@@ -18,11 +18,11 @@ from psycopg import Error as PostgresError
 from psycopg.errors import InvalidCatalogName, UndefinedTable
 from pymongo.errors import PyMongoError
 
-from final.manage import DEFAULT_ACTIVITY_REPORT, DEFAULT_ANALYTICS_REPORT, DEFAULT_BATCH_REPORT, DEFAULT_SPARK_OUTPUT, hdfs
-from final.mongo import incident_coverage, incidents_by_category, measurement_extrema, query as mongo_query
-from final import mongo_queries
-from final.postgres import query as postgres_query
-from final.postgres_normalized import DISTRICTS, TITLES as PG_TITLES, query as postgres_normalized_query
+from laboratorio.manage import DEFAULT_ACTIVITY_REPORT, DEFAULT_ANALYTICS_REPORT, DEFAULT_BATCH_REPORT, DEFAULT_SPARK_OUTPUT, hdfs
+from sprint1.almacenamiento.mongo import incident_coverage, incidents_by_category, measurement_extrema, query as mongo_query
+from sprint1.consultas import mongo_queries
+from sprint1.almacenamiento.postgres import query as postgres_query
+from sprint1.almacenamiento.postgres_normalized import DISTRICTS, TITLES as PG_TITLES, query as postgres_normalized_query
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = Path(os.environ.get('SMARTCITY_SPARK_OUTPUT', DEFAULT_SPARK_OUTPUT))
@@ -346,7 +346,7 @@ def show_postgres_query(selection):
             with st.spinner('Consultando PostgreSQL…'):
                 rows = postgres_normalized_query(code)
         except (InvalidCatalogName, UndefinedTable):
-            st.info('Primero carga el modelo 3FN del laboratorio con `python -m final.postgres_normalized`.')
+            st.info('Primero carga el modelo 3FN del laboratorio con `python -m sprint1.almacenamiento.postgres_normalized`.')
             return
         except (OSError, PostgresError):
             logging.exception('Error al ejecutar %s', code)
@@ -455,7 +455,7 @@ def show_mongo_query(selection, daily):
             with st.spinner('Consultando MongoDB…'):
                 rows = read_mongo_query(code, params)
         except mongo_queries.DemoNotLoaded:
-            st.info('Primero carga las demostraciones con `python -m final.mongo_queries`.')
+            st.info('Primero carga las demostraciones con `python -m sprint1.consultas.mongo_queries`.')
             return
         except (OSError, RuntimeError, PyMongoError):
             logging.exception('Error al ejecutar %s en MongoDB', code)

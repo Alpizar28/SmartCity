@@ -16,11 +16,12 @@ import sqlite3
 import sys
 import zipfile
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / 'research/datasets/scripts')]
 from phase5_contract import (base_document, canonical, digest, hourly_endpoint,
                              numeric, payload_hash, stable_id, validate_document)
-from final.batch import TRAFFIC_THRESHOLD
+from sprint2.consultas import consultas_hadoop
+from sprint2.consultas.consultas_hadoop import TRAFFIC_THRESHOLD
 
 CONTRACT = 'smartcity-analytics-v1'
 AIR_RAW = 'raw/MAD-AIR-file.attempt1.bin'
@@ -288,7 +289,7 @@ def prepare(archive_path, v2, output, *, include_meteo=False, traffic_geo=None):
         'input_hashes': {'raw_air': raw_sha, 'v2_accepted': preparation['output_hashes']['accepted.extjsonl'],
                          'v2_catalogs': preparation['output_hashes']['catalogs.json'], 'dictionary': digest(dictionary)},
         'code_hashes': {str(p.relative_to(ROOT)): digest(p) for p in
-                        (Path(__file__), Path(__file__).with_name('batch.py'),
+                        (Path(__file__), Path(consultas_hadoop.__file__),
                          ROOT / 'research/datasets/scripts/phase5_contract.py')},
         'output_hashes': {name: digest(output / name) for name in
                           ('observations.jsonl', 'catalogs.json', 'quarantine.jsonl', 'identities.sqlite')},

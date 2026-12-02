@@ -7,7 +7,8 @@ import math
 from pathlib import Path
 import re
 
-from final import supplement
+from sprint2.preparacion import supplement
+from sprint2.verificacion.huellas import coincide_huella_consulta
 
 
 def temperature_reference(reference, spark_rows, hadoop_tsv=None):
@@ -131,11 +132,14 @@ def verify_products(generation, output, hadoop_report=None, hadoop_tsv=None, *, 
             or summary['unique_ids'] != manifest['count'] or not summary['independent_reference_verified']
             or summary['input_manifest_sha256'] != hashlib.sha256(manifest_file.read_bytes()).hexdigest()):
         raise ValueError('Spark generation does not match the manifest')
-    if summary['code_sha256'] != hashlib.sha256(Path(__file__).with_name('spark_job.py').read_bytes()).hexdigest():
+    if not coincide_huella_consulta('consultas_spark.py', summary['code_sha256']):
         raise ValueError('Spark job changed since execution')
-    for name in ('spark_indicators.py', 'spark_energy.py', 'supplement.py'):
-        if summary['module_sha256'][name] != hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest():
+    modules = summary['module_sha256']
+    for name in ('spark_indicators.py', 'spark_energy.py'):
+        if not coincide_huella_consulta(name, modules[name]):
             raise ValueError('Spark module changed since execution: ' + name)
+    if modules['supplement.py'] != hashlib.sha256(Path(supplement.__file__).read_bytes()).hexdigest():
+        raise ValueError('Spark module changed since execution: supplement.py')
     for name, product in summary['products'].items():
         fragments = pq.ParquetDataset(output / name).fragments
         if not fragments:
@@ -151,10 +155,10 @@ def verify_products(generation, output, hadoop_report=None, hadoop_tsv=None, *, 
         report = json.loads(hadoop_report.read_text())
         if (report.get('status') != 'EXECUTED' or report.get('format') != 'smartcity-hadoop-analytics-v1'
                 or report.get('input_sha256') != manifest['output_hashes']['observations.jsonl']
-                or report.get('batch_code_sha256') != hashlib.sha256(Path(__file__).with_name('batch.py').read_bytes()).hexdigest()):
+                or not coincide_huella_consulta('consultas_hadoop.py', report.get('batch_code_sha256'))):
             raise ValueError('Hadoop used a different generation or code version')
         if verify_hadoop_hdfs:
-            from final.manage import hdfs_sha256, sha256_file
+            from laboratorio.manage import hdfs_sha256, sha256_file
 
             destination = report.get('destination', '')
             if (not re.fullmatch(r'/smartcity/batch-analytics-\d{8}T\d{6}', destination)

@@ -20,7 +20,8 @@ from tempfile import NamedTemporaryFile
 from time import monotonic, sleep
 from uuid import uuid4
 
-from final.batch import finite_number
+from sprint2.consultas import consultas_hadoop
+from sprint2.consultas.consultas_hadoop import finite_number
 
 SAFE_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$')
 
@@ -62,7 +63,7 @@ def compose(*args, capture=True, timeout=1800, extra_env=None, input_text=None):
     })
     if extra_env:
         env.update(extra_env)
-    return subprocess.run(['docker', 'compose', '-f', str(ROOT / 'final/compose.yaml'), *args],
+    return subprocess.run(['docker', 'compose', '-f', str(ROOT / 'laboratorio/compose.yaml'), *args],
                           cwd=ROOT, env=env, encoding='utf-8', capture_output=capture,
                           check=True, timeout=timeout, input=input_text)
 
@@ -70,7 +71,7 @@ def compose(*args, capture=True, timeout=1800, extra_env=None, input_text=None):
 def spark_passwd(uid, gid):
     if not all(0 <= number < 2**32 - 1 for number in (uid, gid)):
         raise ValueError('SMARTCITY_UID and SMARTCITY_GID must be valid numeric IDs')
-    template = (ROOT / 'final/spark-passwd').read_text()
+    template = (ROOT / 'laboratorio/spark-passwd').read_text()
     if any(int(line.split(':')[2]) == uid for line in template.splitlines()):
         return './spark-passwd'
     # Spark's standalone commands bypass the image's driver/executor NSS setup.
@@ -121,7 +122,7 @@ def wait_until(check, description, timeout):
 
 
 def ready(timeout):
-    from final.mongo import initialize
+    from sprint1.almacenamiento.mongo import initialize
 
     def services_running():
         try:
@@ -157,7 +158,7 @@ def ready(timeout):
             return False
         return True
 
-    wait_until(services_running, 'all Compose services running (see final.manage status)', timeout)
+    wait_until(services_running, 'all Compose services running (see laboratorio.manage status)', timeout)
     wait_until(hdfs_ready, 'HDFS RPC, safe mode OFF and two live DataNodes', timeout)
     wait_until(spark_ready, 'two ALIVE Spark workers', timeout)
     wait_until(postgres_ready, 'PostgreSQL accepting TCP connections', timeout)
@@ -305,13 +306,13 @@ def batch(activity=False, *, analytics=False):
         '-D', 'mapreduce.map.output.compress=true',
         # The local reducer shares this JVM; spill shuffle inputs instead of filling its heap.
         '-D', 'mapreduce.reduce.shuffle.memory.limit.percent=0.0',
-        '-files', '/jobs/batch.py', '-input', HDFS_OBSERVATIONS, '-cmdenv', 'PYTHONIOENCODING=UTF-8',
-        '-output', destination, '-mapper', f'/usr/bin/python batch.py {mapper}',
-        '-reducer', f'/usr/bin/python batch.py {reducer}')
+        '-files', '/jobs/consultas/consultas_hadoop.py', '-input', HDFS_OBSERVATIONS, '-cmdenv', 'PYTHONIOENCODING=UTF-8',
+        '-output', destination, '-mapper', f'/usr/bin/python consultas_hadoop.py {mapper}',
+        '-reducer', f'/usr/bin/python consultas_hadoop.py {reducer}')
     report = {'status': 'EXECUTED', 'mode': 'Hadoop MapReduce local framework, HDFS distributed storage',
             'stdout': result.stdout, 'stderr': result.stderr,
             'destination': destination, 'input_sha256': input_sha256,
-            'batch_code_sha256': sha256_file(Path(__file__).with_name('batch.py'))}
+              'batch_code_sha256': sha256_file(Path(consultas_hadoop.__file__))}
     if analytics:
         report.update(format='smartcity-hadoop-analytics-v1',
                       result_pattern=destination + '/part-*', input=HDFS_OBSERVATIONS)

@@ -4,7 +4,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from streamlit.testing.v1 import AppTest
 
-from final import manage
+from laboratorio import manage
 
 APP_TIMEOUT = 30
 
@@ -21,7 +21,7 @@ def test_spark_evolution_reads_string_dates(tmp_path, monkeypatch):
         'total_value': [40.0, 30.0],
     }), tmp_path / 'SP03_daily')
 
-    app = AppTest.from_file('final/dashboard.py', default_timeout=APP_TIMEOUT).run()
+    app = AppTest.from_file('laboratorio/dashboard.py', default_timeout=APP_TIMEOUT).run()
     app.selectbox(key='measurement').set_value(('spark_daily_evolution', '')).run()
 
     assert not app.exception
@@ -37,7 +37,7 @@ def test_spark_hour_filter_reads_hourly_parquet(tmp_path, monkeypatch):
     pq.write_table(pa.table(dict(common, count=[2, 1], total_value=[40.0, 30.0], local_hour=[8, 9])),
                    tmp_path / 'hourly')
 
-    app = AppTest.from_file('final/dashboard.py', default_timeout=APP_TIMEOUT).run()
+    app = AppTest.from_file('laboratorio/dashboard.py', default_timeout=APP_TIMEOUT).run()
     assert app.metric[0].value == '3'
     app.slider(key='hours:Spark').set_value((9, 9)).run()
     assert not app.exception
@@ -64,7 +64,7 @@ def test_hadoop_temperature_uses_observed_hdfs_aggregate(tmp_path, monkeypatch):
         return 'temperature|all|MAD-METEO:83|degC\t3\t30\t10\n'
 
     monkeypatch.setattr(manage, 'hdfs', hdfs)
-    app = AppTest.from_file('final/dashboard.py', default_timeout=APP_TIMEOUT).run()
+    app = AppTest.from_file('laboratorio/dashboard.py', default_timeout=APP_TIMEOUT).run()
     app.selectbox[0].set_value('Hadoop').run()
     app.selectbox(key='measurement').set_value(('hadoop_temp_hist', '')).run()
 
@@ -84,7 +84,7 @@ def test_hadoop_temperature_missing_data_is_not_zero(tmp_path, monkeypatch):
     monkeypatch.setenv('SMARTCITY_HADOOP_ANALYTICS_REPORT', str(report))
     monkeypatch.setattr(manage, 'hdfs', lambda *args: 'unlinked|observed|2025-01\t3\t\t\n')
 
-    app = AppTest.from_file('final/dashboard.py', default_timeout=APP_TIMEOUT).run()
+    app = AppTest.from_file('laboratorio/dashboard.py', default_timeout=APP_TIMEOUT).run()
     app.selectbox[0].set_value('Hadoop').run()
     app.selectbox(key='measurement').set_value(('hadoop_temp_hist', '')).run()
 

@@ -13,9 +13,9 @@ from pymongo import MongoClient, InsertOne, UpdateOne
 from pymongo.errors import ConnectionFailure, OperationFailure
 from pymongo.write_concern import WriteConcern
 
-from final.manage import DEFAULT_GENERATION, wait_until
+from laboratorio.manage import DEFAULT_GENERATION, wait_until
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 V2 = ROOT / 'research/datasets/private_results/expanded-v2-2025-01'
 
 

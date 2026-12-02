@@ -8,7 +8,8 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from final import batch, prepare as obs, prepare_energy as energy
+from sprint2.consultas import consultas_hadoop as batch
+from sprint2.preparacion import prepare as obs, prepare_energy as energy
 
 
 def csv_file(path, rows, delimiter):
@@ -71,10 +72,12 @@ class PreparationTests(unittest.TestCase):
     def test_meteorology_and_legacy_regression(self):
         """La comparación requiere el objeto Git del commit base, también en clones superficiales."""
         archive, v2 = self.observations()
-        legacy = {'__name__': 'legacy_prepare', '__file__': obs.__file__}
+        # El script histórico calculaba ROOT desde un archivo directamente bajo final/.
+        legacy_path = str(Path(obs.__file__).parents[1] / '__init__.py')
+        legacy = {'__name__': 'legacy_prepare', '__file__': legacy_path}
         old_source = subprocess.check_output(['git', 'show',
             'dcb49a233a3c360b1a98e1d9d8e8da3ae00a80df:final/prepare.py'])
-        exec(compile(old_source, obs.__file__, 'exec'), legacy)
+        exec(compile(old_source, 'final/prepare.py', 'exec'), legacy)
         previous, default, extended = (self.root / name for name in ('old', 'default', 'extended'))
         legacy['prepare'](archive, v2, previous)
         obs.prepare(archive, v2, default)

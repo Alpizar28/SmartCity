@@ -14,7 +14,7 @@ ejecutar los trabajos Hadoop de forma secuencial.
 ```bash
 python3 -m venv .venv-final
 source .venv-final/bin/activate
-python -m pip install -r final/requirements.txt
+python -m pip install -r laboratorio/requirements.txt
 
 export COMPOSE_PROJECT_NAME=smartcity-entrega-lab
 mkdir -p data/releases data/reportes-local
@@ -25,34 +25,34 @@ unzip -tq "$ZIP"
 unzip -n "$ZIP" "$V2/*"
 
 # Espera HDFS, los dos DataNodes, los dos workers Spark, PostgreSQL y el primario de MongoDB.
-python -m final.manage up
-python -m final.manage status
-python -m final.prepare --archive "$ZIP" --v2 "$V2" --include-meteo --output data/final
-python -m final.manage upload --report data/reportes-local/upload.json
-python -m final.manage upload-csv --report data/reportes-local/hdfs-csv.json
-python -m final.manage demo-hdfs --report data/reportes-local/hdfs-demo.json
-python -m final.manage batch --report data/reportes-local/batch.json
-python -m final.manage batch-activity --report data/reportes-local/batch-activity.json
-python -m final.manage batch-analytics --report data/reportes-local/batch-analytics.json
-python -m final.manage spark-check-inputs --report data/reportes-local/input-hdfs-sha.json
-python -m final.manage spark --spark-event-log --report data/reportes-local/spark.json
-python -m final.postgres
-python -m final.postgres_normalized
-python -m final.mongo load --report data/reportes-local/mongo.json
-python -m final.mongo load-incidents --report data/reportes-local/incidents.json
-python -m final.mongo_queries
-python -m final.verify --report data/reportes-local/verify.json
+python -m laboratorio.manage up
+python -m laboratorio.manage status
+python -m sprint2.preparacion.prepare --archive "$ZIP" --v2 "$V2" --include-meteo --output data/final
+python -m laboratorio.manage upload --report data/reportes-local/upload.json
+python -m laboratorio.manage upload-csv --report data/reportes-local/hdfs-csv.json
+python -m laboratorio.manage demo-hdfs --report data/reportes-local/hdfs-demo.json
+python -m laboratorio.manage batch --report data/reportes-local/batch.json
+python -m laboratorio.manage batch-activity --report data/reportes-local/batch-activity.json
+python -m laboratorio.manage batch-analytics --report data/reportes-local/batch-analytics.json
+python -m laboratorio.manage spark-check-inputs --report data/reportes-local/input-hdfs-sha.json
+python -m laboratorio.manage spark --spark-event-log --report data/reportes-local/spark.json
+python -m sprint1.almacenamiento.postgres
+python -m sprint1.almacenamiento.postgres_normalized
+python -m sprint1.almacenamiento.mongo load --report data/reportes-local/mongo.json
+python -m sprint1.almacenamiento.mongo load-incidents --report data/reportes-local/incidents.json
+python -m sprint1.consultas.mongo_queries
+python -m laboratorio.verificacion.verify --report data/reportes-local/verify.json
 python - <<'PY' > data/reportes-local/batch-analytics.tsv
 import json
-from final.manage import hdfs
+from laboratorio.manage import hdfs
 
 with open('data/reportes-local/batch-analytics.json') as report:
     print(hdfs('dfs', '-cat', json.load(report)['result_pattern']), end='')
 PY
-python -m final.verify_spark --generation data/final --spark-output data/spark-cluster \
+python -m sprint2.verificacion.verify_spark --generation data/final --spark-output data/spark-cluster \
   --hadoop-report data/reportes-local/batch-analytics.json \
   --hadoop-tsv data/reportes-local/batch-analytics.tsv --verify-hadoop-hdfs
-streamlit run final/dashboard.py --server.address 127.0.0.1
+python -m streamlit run laboratorio/dashboard.py --server.address 127.0.0.1
 ```
 
 ## Reusar y detener el laboratorio
@@ -87,8 +87,8 @@ directorios montados de `data/`.
 Los comandos de cálculo no sobrescriben generaciones, informes ni un histórico
 HDFS preexistente. Para ejecutar otro lote completo, usá **otra copia de trabajo
 y otro proyecto Compose**, con puertos libres. Para detener solo el laboratorio
-de esta sesión, `python -m final.manage stop` conserva sus contenedores y volúmenes.
-Si se interrumpe `final.mongo load` después de registrar el lote, repetí el comando
+de esta sesión, `python -m laboratorio.manage stop` conserva sus contenedores y volúmenes.
+Si se interrumpe `sprint1.almacenamiento.mongo load` después de registrar el lote, repetí el comando
 con el mismo `observations.jsonl` y una ruta de informe nueva. MongoDB coteja
 el identificador y el hash de cada documento y agrega solo las lecturas pendientes.
 Un lote distinto o registros parciales sin manifiesto requieren un entorno nuevo.
@@ -103,7 +103,7 @@ Ver [fuentes y ejecución](fuentes-complementarias.md).
 
 ## Esquema y demostraciones del Sprint 1
 
-`python -m final.postgres_normalized` carga el v2 sellado en `smartcity_normalized`.
+`python -m sprint1.almacenamiento.postgres_normalized` carga el v2 sellado en `smartcity_normalized`.
 Con el laboratorio arriba, `docker compose exec` debe usar el mismo proyecto y
 archivo Compose. Para ejecutar el SQL de integridad desde la raíz sin copiarlo al
 contenedor y sin conservar las filas de prueba:
@@ -111,7 +111,7 @@ contenedor y sin conservar las filas de prueba:
 ```bash
 python - <<'PY'
 from pathlib import Path
-from final.manage import compose
+from laboratorio.manage import compose
 
 print(compose('exec', '-T', 'postgres', 'psql', '-U', 'smartcity', '-d',
               'smartcity_normalized', '-v', 'ON_ERROR_STOP=1',
@@ -122,4 +122,4 @@ PY
 En el panel, PostgreSQL expone PG01–PG10 y MongoDB expone MG01–MG10. Para CRUD
 de MongoDB usá los [ejemplos aislados](referencia-tecnica.md#consultas-y-evidencia)
 en una base local del laboratorio. `scripts/validar_v2.py` pertenecía al flujo
-histórico; la guía actual usa `final.verify` y `final.verify_spark`.
+histórico; la guía actual usa `laboratorio.verificacion.verify` y `sprint2.verificacion.verify_spark`.

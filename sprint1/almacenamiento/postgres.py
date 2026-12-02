@@ -11,9 +11,9 @@ import psycopg
 from psycopg import sql
 import pyarrow.parquet as pq
 
-from final.manage import DEFAULT_SPARK_OUTPUT
+from laboratorio.manage import DEFAULT_SPARK_OUTPUT
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def connection(readonly=False, *, normalized=False, autocommit=False):

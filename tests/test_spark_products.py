@@ -11,8 +11,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from final import manage, supplement
-from final.verify_spark import energy_reference, temperature_reference
+from laboratorio import manage
+from sprint2.preparacion import supplement
+from sprint2.verificacion import huellas
+from sprint2.verificacion.verify_spark import energy_reference, temperature_reference
 import test_prepare_datasets
 
 
@@ -70,9 +72,28 @@ class SparkLocalContracts(unittest.TestCase):
                 supplement.read_sealed(directory)
 
     def test_python_syntax(self):
-        for path in ('final/spark_job.py', 'final/spark_indicators.py', 'final/spark_energy.py', 'final/verify_spark.py'):
+        for path in ('sprint2/consultas/consultas_spark.py', 'sprint2/consultas/spark_indicators.py',
+                     'sprint2/consultas/spark_energy.py', 'sprint2/verificacion/verify_spark.py'):
             file = Path(path)
             ast.parse(file.read_bytes(), filename=path)
+
+    def test_previous_job_hashes_require_equivalent_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            name = 'consultas_spark.py'
+            source = Path(tmp) / name
+            source.write_bytes(b'# new location')
+            current = hashlib.sha256(source.read_bytes()).hexdigest()
+            previous = hashlib.sha256(b'# old location').hexdigest()
+            intermediate = hashlib.sha256(b'# before comments').hexdigest()
+            with patch.object(huellas, 'CONSULTAS', source.parent), \
+                 patch.dict(huellas._VERSIONES_EQUIVALENTES, {name: (current, previous, intermediate)}):
+                self.assertTrue(huellas.coincide_huella_consulta(name, previous))
+                self.assertTrue(huellas.coincide_huella_consulta(name, intermediate))
+                self.assertTrue(huellas.coincide_huella_consulta(name, current))
+                source.write_bytes(b'# changed again')
+                self.assertFalse(huellas.coincide_huella_consulta(name, previous))
+                self.assertFalse(huellas.coincide_huella_consulta(name, intermediate))
+                self.assertFalse(huellas.coincide_huella_consulta(name, current))
 
     def test_hdfs_content_hash(self):
         sha = 'a' * 64
@@ -119,7 +140,7 @@ class SparkLocalContracts(unittest.TestCase):
 class SparkEngineTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        from final import spark_job, spark_indicators, spark_energy
+        from sprint2.consultas import consultas_spark as spark_job, spark_indicators, spark_energy
         cls.job, cls.ind, cls.energy = spark_job, spark_indicators, spark_energy
         cls.spark = (spark_job.SparkSession.builder.master('local[2]').appName('smartcity-unit')
                      .config('spark.sql.session.timeZone', 'UTC').config('spark.ui.enabled', 'false')
@@ -317,7 +338,7 @@ class SparkEngineTests(unittest.TestCase):
 
     @unittest.skipUnless(importlib.util.find_spec('pyarrow'), 'PyArrow no está disponible para verificar el Parquet')
     def test_run_sample_through_publication_and_verifier(self):
-        from final.verify_spark import verify_products
+        from sprint2.verificacion.verify_spark import verify_products
 
         fixture = test_prepare_datasets.PreparationTests()
         fixture.setUp()
@@ -329,7 +350,8 @@ class SparkEngineTests(unittest.TestCase):
         with patch.object(preparer, 'traffic_geography', return_value={key: (-3.7, 40.4, 'M30')}):
             preparer.prepare(archive, v2, generation, include_meteo=True, traffic_geo=fixture.root / 'source.zip')
         directory = sample_supplement(fixture.root)
-        subprocess.run([sys.executable, '-B', '-m', 'final.spark_job', '--input', str(generation / 'observations.jsonl'),
+        subprocess.run([sys.executable, '-B', '-m', 'sprint2.consultas.consultas_spark', '--input',
+                        str(generation / 'observations.jsonl'),
                         '--manifest', str(generation / 'manifest.json'), '--output', str(output), '--master', 'local[2]',
                         '--min-records', '4', '--supplement', str(directory)], check=True, timeout=300,
                        env={**os.environ, 'SPARK_LOCAL_DIRS': str(fixture.root), 'SPARK_LOCAL_IP': '127.0.0.1'})

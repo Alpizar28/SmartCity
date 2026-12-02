@@ -6,7 +6,7 @@ El proyecto organiza observaciones urbanas con formatos y coberturas distintas p
 
 ## Flujo de datos
 
-`final.prepare` valida las fuentes y produce observaciones JSONL y un manifiesto.
+`sprint2.preparacion.prepare` valida las fuentes y produce observaciones JSONL y un manifiesto.
 HDFS almacena el lote; Hadoop Streaming publica conteos y Spark genera productos
 Parquet, incluido el ranking de distritos. PostgreSQL carga agregados de Spark
 y conserva el esquema 3FN del Sprint 1 en una base separada. MongoDB carga las
@@ -52,7 +52,7 @@ erDiagram
     }
 ```
 
-El usuario es un registro administrativo independiente. La estación identifica un punto municipal, el canal una serie y el sensor un dispositivo; la unión canal–sensor solo existe con evidencia o dentro de una demostración aislada. `observation_contract` recompone procedencia, fuente y unidad desde sus catálogos. Los atributos que dependen de tipo, estación o fuente se guardan en esas relaciones; la identidad propia de cada observación incluye una restricción única sobre canal e instante. Ver [dependencias funcionales](dependencias-funcionales-3nf.json) y [DDL](../final/sql/esquema-3nf.sql) para las claves candidatas y restricciones exactas.
+El usuario es un registro administrativo independiente. La estación identifica un punto municipal, el canal una serie y el sensor un dispositivo; la unión canal–sensor solo existe con evidencia o dentro de una demostración aislada. `observation_contract` recompone procedencia, fuente y unidad desde sus catálogos. Los atributos que dependen de tipo, estación o fuente se guardan en esas relaciones; la identidad propia de cada observación incluye una restricción única sobre canal e instante. Ver [dependencias funcionales](dependencias-funcionales-3nf.json) y [DDL](../sprint1/sql/esquema-3nf.sql) para las claves candidatas y restricciones exactas.
 
 | Entidad | Atributos representativos, tipos y restricciones | Origen |
 | --- | --- | --- |
@@ -87,17 +87,17 @@ Los [experimentos](comparacion-de-motores.md) explican la selección de motores 
 
 ## Entradas del laboratorio
 
-- El [Compose de la entrega](../final/compose.yaml) se opera con `python -m final.manage`. Es el único entorno Compose de la versión actual.
-- [`final/prepare.py`](../final/prepare.py) usa el [contrato de preparación](../research/datasets/scripts/phase5_contract.py) y el [diccionario de unidades](../research/datasets/results/phase3/madrid_dictionary_provenance.json). Los manifiestos y rutas históricas se conservan para comprobar hashes.
-- [`final/postgres_normalized.py`](../final/postgres_normalized.py) verifica el lote sellado antes de cargar el modelo 3FN y ejecuta las consultas PG01–PG10.
+- El [Compose compartido](../laboratorio/compose.yaml) se opera con `python -m laboratorio.manage`. Es el único entorno Compose de la versión actual.
+- [`sprint2/preparacion/prepare.py`](../sprint2/preparacion/prepare.py) usa el [contrato de preparación](../research/datasets/scripts/phase5_contract.py) y el [diccionario de unidades](../research/datasets/results/phase3/madrid_dictionary_provenance.json). Los manifiestos históricos conservan sus rutas y hashes originales.
+- [`sprint1/almacenamiento/postgres_normalized.py`](../sprint1/almacenamiento/postgres_normalized.py) verifica el lote sellado antes de cargar el modelo 3FN y ejecuta las consultas PG01–PG10.
 
 ## Consultas y evidencia
 
-- **PostgreSQL:** [esquema 3FN](../final/sql/esquema-3nf.sql), [dependencias funcionales](dependencias-funcionales-3nf.json), [PG01–PG10](../final/sql/consultas-3nf.sql) y [pruebas de integridad](../tests/integration/postgres_3nf.sql).
-- **MongoDB:** [MG01–MG10 del laboratorio](../final/mongo_queries.py), [CRUD aislado](ejemplos/crud-mongodb-aislado.js) y [ejemplos sobre documentos sintéticos](ejemplos/consultas-mongodb-datos-sinteticos.js). Para el CRUD, desde `mongosh` conectado a `smartcity_final`, ejecutá `globalThis.GUARDAR = true; load('docs/ejemplos/crud-mongodb-aislado.js')`. Los documentos académicos sintéticos no forman parte de las mediciones de Madrid.
-- **Hadoop y Spark:** en la [guía del laboratorio](reproducir-laboratorio.md) están los comandos para generar evidencia HDFS, MapReduce, Spark y el cotejo de resultados.
+- **PostgreSQL:** [esquema 3FN](../sprint1/sql/esquema-3nf.sql), [dependencias funcionales](dependencias-funcionales-3nf.json), [PG01–PG10](../sprint1/sql/consultas-3nf.sql) y [pruebas de integridad](../tests/integration/postgres_3nf.sql).
+- **MongoDB:** [MG01–MG10 del laboratorio](../sprint1/consultas/mongo_queries.py), [CRUD aislado](ejemplos/crud-mongodb-aislado.js) y [ejemplos sobre documentos sintéticos](ejemplos/consultas-mongodb-datos-sinteticos.js). Para el CRUD, desde `mongosh` conectado a `smartcity_final`, ejecutá `globalThis.GUARDAR = true; load('docs/ejemplos/crud-mongodb-aislado.js')`. Los documentos académicos sintéticos no forman parte de las mediciones de Madrid.
+- **Hadoop y Spark:** [consultas para copiar y pegar](consultas-spark-hadoop.md) y [guía del laboratorio](reproducir-laboratorio.md) para generar y cotejar evidencia.
 
-Las versiones anteriores del entorno y de los validadores se pueden consultar en el historial de Git (`fea8a9a`). En `sprint1/` solo queda el [preparador v2](../sprint1/basico/preparar_v2.py): el manifiesto sellado exige su ruta y su SHA-256 originales.
+Las versiones anteriores del entorno y de los validadores se pueden consultar en el historial de Git (`fea8a9a`). El [preparador v2](../sprint1/basico/preparar_v2.py) conserva su ruta y su SHA-256 originales porque el manifiesto sellado los exige. El material histórico de la defensa local está en `sprint1/defensa/`.
 
 ### Resultados de referencia
 
@@ -108,13 +108,13 @@ Las versiones anteriores del entorno y de los validadores se pueden consultar en
 | MongoDB | 3.128.152 documentos en dos miembros de datos y un árbitro; 14.388 incidentes desidentificados. MG10: 29 canales, 10.841 excedencias, máximo 20.969 veh/h; las 32 lecturas iguales a 2.000 no se incluyen. |
 | Hadoop | `fsck` verificó dos bloques con dos réplicas y sin bloques faltantes o corruptos para 66.000 lecturas. En el lote completo **desde archivo local**, MapReduce obtuvo 17,07 °C sobre 353.694 lecturas y 10.841 eventos en 14 distritos. |
 | Spark | 3.128.152 entradas desde archivo local, 32 productos Parquet, dos workers en un host. La correlación NO₂–ozono fue −0,650215 sobre 186.110 pares; la comparación interanual usó 700.295 pares únicos. |
-| Validación | `final.verify` cotejó los 14 grupos de MapReduce local, 31 grupos diarios de NO₂ y 682 de tráfico; `final.verify_spark` comprobó los productos Parquet y las cifras de temperatura, energía y suplementos. Firefox verificó PG01–PG10, MG01–MG10 y SP01–SP10, la franja horaria y el mapa de 234 estaciones. |
+| Validación | `laboratorio.verificacion.verify` cotejó los 14 grupos de MapReduce local, 31 grupos diarios de NO₂ y 682 de tráfico; `sprint2.verificacion.verify_spark` comprobó los productos Parquet y las cifras de temperatura, energía y suplementos. Firefox verificó PG01–PG10, MG01–MG10 y SP01–SP10, la franja horaria y el mapa de 234 estaciones. |
 
 El lote masivo aún debe reproducirse con los cuatro motores en el mismo Compose y Spark leyendo de HDFS; el paquete de evaluación requiere acceso institucional. Los dispositivos físicos no se deducen de canales. Los indicadores de CO₂ de Mauna Loa, recorridos de Chicago y energía horaria de Londres conservan sus ámbitos; no estiman los respectivos indicadores de Madrid. Las alertas ambientales son excedencias académicas de PM2.5. El [desglose de requisitos, consultas, fórmulas y evidencias](https://github.com/Alpizar28/SmartCity/blob/3fb2d9bbcb6f3255f2cf4a7db6ae44298edd4819/docs/auditoria-de-entrega.md) se conserva en el historial.
 
 ### Demostración en vivo
 
-1. Con el lote cargado según la [guía](reproducir-laboratorio.md), ejecutar `python -m final.manage ready` y abrir el dashboard. Distinguir dispositivos, canales y estaciones.
+1. Con el lote cargado según la [guía](reproducir-laboratorio.md), ejecutar `python -m laboratorio.manage ready` y abrir el dashboard. Distinguir dispositivos, canales y estaciones.
 2. Mostrar PG08 (CTE y ventana), PG09 (vista), PG10 (función) y MG10 con umbral estricto. Usar MG08 para distinguir incidentes de alertas de laboratorio.
-3. Ejecutar `python -m final.manage demo-hdfs --report data/reportes-local/demo-defensa.json` con un nombre nuevo. Mostrar `dfsadmin -report`, `fsck` y la temperatura publicada por Hadoop. Explicar por qué dos réplicas en el mismo host no equivalen a dos máquinas.
+3. Ejecutar `python -m laboratorio.manage demo-hdfs --report data/reportes-local/demo-defensa.json` con un nombre nuevo. Mostrar `dfsadmin -report`, `fsck` y la temperatura publicada por Hadoop. Explicar por qué dos réplicas en el mismo host no equivalen a dos máquinas.
 4. Mostrar el resumen y las tareas por executor de Spark, SP03–SP10, los filtros y el mapa con cartografía preparada. Cerrar con la [comparación de motores](comparacion-de-motores.md) y explicar qué cambiaría al aumentar el volumen: bloques y réplicas, particiones, espacio de shuffle y concurrencia de consultas.

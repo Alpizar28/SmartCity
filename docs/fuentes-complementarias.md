@@ -41,38 +41,38 @@ git rev-parse HEAD > "$EV/git-head.txt"
 git status --short --branch > "$EV/git-status.txt"
 
 # Entradas locales. Las URL de las series pueden devolver revisiones; el sello refleja los bytes usados.
-curl -fLsS --max-filesize 2097152 "$(python3 -B -c 'from final.supplement import NOAA_URL; print(NOAA_URL)')" -o "$SRC/noaa.txt"
-curl -fLsS --max-filesize 2097152 "$(python3 -B -c 'from final.supplement import CHICAGO_URL; print(CHICAGO_URL)')" -o "$SRC/chicago.csv"
+curl -fLsS --max-filesize 2097152 "$(python3 -B -c 'from sprint2.preparacion.supplement import NOAA_URL; print(NOAA_URL)')" -o "$SRC/noaa.txt"
+curl -fLsS --max-filesize 2097152 "$(python3 -B -c 'from sprint2.preparacion.supplement import CHICAGO_URL; print(CHICAGO_URL)')" -o "$SRC/chicago.csv"
 curl -fLsS --max-filesize 2097152 'https://datos.madrid.es/dataset/202468-0-intensidad-trafico/resource/202468-182-intensidad-trafico-zip/download/202468-182-intensidad-trafico-zip.zip' -o "$SRC/madrid-202501.zip"
-python3 -B -m final.supplement --noaa "$SRC/noaa.txt" --chicago "$SRC/chicago.csv" --output "$SUP" > "$EV/prepare-supplement.json"
-python3 -B -m final.prepare --archive "$ZIP" --v2 "$V2" --include-meteo --traffic-geo "$SRC/madrid-202501.zip" --output "$GEN" > "$EV/prepare.json"
-python3 -B -m final.prepare_energy madrid-monthly --dataset-root "$DATASETS" --external-manifest "$PRIVATE/DATASET_COMPLETO_manifest.json" --output "$MAD" > "$EV/prepare-madrid.json"
-python3 -B -m final.prepare_energy london-half-hour --dataset-root "$DATASETS" --external-manifest "$PRIVATE/DATASET_COMPLETO_manifest.json" --output "$LON" > "$EV/prepare-london.json"
+python3 -B -m sprint2.preparacion.supplement --noaa "$SRC/noaa.txt" --chicago "$SRC/chicago.csv" --output "$SUP" > "$EV/prepare-supplement.json"
+python3 -B -m sprint2.preparacion.prepare --archive "$ZIP" --v2 "$V2" --include-meteo --traffic-geo "$SRC/madrid-202501.zip" --output "$GEN" > "$EV/prepare.json"
+python3 -B -m sprint2.preparacion.prepare_energy madrid-monthly --dataset-root "$DATASETS" --external-manifest "$PRIVATE/DATASET_COMPLETO_manifest.json" --output "$MAD" > "$EV/prepare-madrid.json"
+python3 -B -m sprint2.preparacion.prepare_energy london-half-hour --dataset-root "$DATASETS" --external-manifest "$PRIVATE/DATASET_COMPLETO_manifest.json" --output "$LON" > "$EV/prepare-london.json"
 du -sh "$GEN" "$MAD" "$LON" "$SUP" | tee "$EV/input-sizes.txt"
 python3 -B -c 'import json,sys; m=json.load(open(sys.argv[1])); assert m["count"]>=1_000_000 and m["synthetic_measurements"]==0' "$GEN/manifest.json"
 
-python3 -B -m final.manage up
-python3 -B -m final.manage status | tee "$EV/services.txt"
+python3 -B -m laboratorio.manage up
+python3 -B -m laboratorio.manage status | tee "$EV/services.txt"
 # Antes de upload, esperar a ver dos DataNodes vivos. No usar -f ni eliminar restos de otro lote.
-python3 -B -c 'from final.manage import hdfs; print(hdfs("dfsadmin", "-report"), end="")' | tee "$EV/datanodes.txt"
+python3 -B -c 'from laboratorio.manage import hdfs; print(hdfs("dfsadmin", "-report"), end="")' | tee "$EV/datanodes.txt"
 grep -F 'Live datanodes (2)' "$EV/datanodes.txt"
-python3 -B -m final.manage upload --generation "$GEN" --report "$EV/upload.json"
-python3 -B -m final.manage upload-energy --generation "$MAD" --report "$EV/upload-madrid.json"
-python3 -B -m final.manage upload-energy --generation "$LON" --report "$EV/upload-london.json"
-python3 -B -m final.manage spark-check-inputs --generation "$GEN" --energy-madrid "${MAD##*/}" --energy-london "${LON##*/}" --report "$EV/sha-hdfs.json"
+python3 -B -m laboratorio.manage upload --generation "$GEN" --report "$EV/upload.json"
+python3 -B -m laboratorio.manage upload-energy --generation "$MAD" --report "$EV/upload-madrid.json"
+python3 -B -m laboratorio.manage upload-energy --generation "$LON" --report "$EV/upload-london.json"
+python3 -B -m laboratorio.manage spark-check-inputs --generation "$GEN" --energy-madrid "${MAD##*/}" --energy-london "${LON##*/}" --report "$EV/sha-hdfs.json"
 
 # MapReduce Streaming usa framework local y almacenamiento HDFS distribuido.
-python3 -B -m final.manage batch --report "$EV/batch.json"
-python3 -B -m final.manage batch-analytics --report "$EV/batch-analytics.json"
-python3 -B -m final.manage demo-hdfs --report "$EV/hdfs-six-operations.json"
+python3 -B -m laboratorio.manage batch --report "$EV/batch.json"
+python3 -B -m laboratorio.manage batch-analytics --report "$EV/batch-analytics.json"
+python3 -B -m laboratorio.manage demo-hdfs --report "$EV/hdfs-six-operations.json"
 # demo-hdfs ejecuta mkdir, put, ls, cat, get y rm únicamente sobre su fixture nuevo.
-python3 -B -c 'from final.manage import hdfs; print(hdfs("fsck", "/smartcity/final/observations.jsonl", "-files", "-blocks", "-locations"), end="")' | tee "$EV/hdfs-blocks.txt"
+python3 -B -c 'from laboratorio.manage import hdfs; print(hdfs("fsck", "/smartcity/final/observations.jsonl", "-files", "-blocks", "-locations"), end="")' | tee "$EV/hdfs-blocks.txt"
 grep -F 'Status: HEALTHY' "$EV/hdfs-blocks.txt"
 # Revisar la ubicación de CADA bloque: dos réplicas vivas en DataNodes distintos.
 
 curl -fsS "http://127.0.0.1:${SMARTCITY_SPARK_UI_PORT:-18080}/json/" > "$EV/spark-master-before.json"
 python3 -B -c 'import json,sys; assert sum(w["state"]=="ALIVE" for w in json.load(open(sys.argv[1]))["workers"])==2' "$EV/spark-master-before.json"
-python3 -B -m final.manage spark --generation "$GEN" --spark-output "$OUT" --min-records 1000000 --energy-madrid "${MAD##*/}" --energy-london "${LON##*/}" --supplement "$SUP" --spark-event-log --report "$EV/spark-driver.json"
+python3 -B -m laboratorio.manage spark --generation "$GEN" --spark-output "$OUT" --min-records 1000000 --energy-madrid "${MAD##*/}" --energy-london "${LON##*/}" --supplement "$SUP" --spark-event-log --report "$EV/spark-driver.json"
 curl -fsS "http://127.0.0.1:${SMARTCITY_SPARK_UI_PORT:-18080}/json/" > "$EV/spark-master-after.json"
 python3 -B - "$OUT" <<'PY' | tee "$EV/spark-worker-tasks.txt"
 from collections import Counter
@@ -101,21 +101,21 @@ PY
 python3 -B - "$EV/batch-analytics.json" <<'PY' > "$EV/hadoop-analytics.tsv"
 import json
 import sys
-from final.manage import hdfs
+from laboratorio.manage import hdfs
 report = json.load(open(sys.argv[1]))
 sys.stdout.write(hdfs('dfs', '-cat', report['result_pattern']))
 PY
-python3 -B -m final.verify_spark --generation "$GEN" --spark-output "$OUT" --hadoop-report "$EV/batch-analytics.json" --hadoop-tsv "$EV/hadoop-analytics.tsv" --verify-hadoop-hdfs --energy-madrid "$MAD" --energy-london "$LON" --supplement "$SUP" | tee "$EV/verify-spark.json"
+python3 -B -m sprint2.verificacion.verify_spark --generation "$GEN" --spark-output "$OUT" --hadoop-report "$EV/batch-analytics.json" --hadoop-tsv "$EV/hadoop-analytics.tsv" --verify-hadoop-hdfs --energy-madrid "$MAD" --energy-london "$LON" --supplement "$SUP" | tee "$EV/verify-spark.json"
 
 # Cierre intermotor, únicamente sobre las bases de este laboratorio.
-python3 -B -m final.postgres --spark-output "$OUT" --report "$EV/postgres.json"
-python3 -B -m final.postgres_normalized --v2 "$V2" > "$EV/postgres-normalized.json"
-python3 -B -m final.mongo init --report "$EV/mongo-init.json"
-python3 -B -m final.mongo load --generation "$GEN" --report "$EV/mongo-load.json"
-python3 -B -m final.mongo load-incidents --v2 "$V2" --report "$EV/mongo-incidents.json"
+python3 -B -m sprint1.almacenamiento.postgres --spark-output "$OUT" --report "$EV/postgres.json"
+python3 -B -m sprint1.almacenamiento.postgres_normalized --v2 "$V2" > "$EV/postgres-normalized.json"
+python3 -B -m sprint1.almacenamiento.mongo init --report "$EV/mongo-init.json"
+python3 -B -m sprint1.almacenamiento.mongo load --generation "$GEN" --report "$EV/mongo-load.json"
+python3 -B -m sprint1.almacenamiento.mongo load-incidents --v2 "$V2" --report "$EV/mongo-incidents.json"
 python3 -B - <<'PY' | tee "$EV/db-counts.txt"
-from final.mongo import primary
-from final.postgres import connection
+from sprint1.almacenamiento.mongo import primary
+from sprint1.almacenamiento.postgres import connection
 with connection(readonly=True, normalized=True) as pg:
     rows = pg.execute('SELECT count(*) FROM smartcity.observations').fetchone()[0]
 with primary() as mongo:
@@ -123,7 +123,7 @@ with primary() as mongo:
 print('PostgreSQL:', rows, 'MongoDB:', docs)
 assert rows >= 100_000 and docs >= 500_000
 PY
-python3 -B -m final.verify --generation "$GEN" --spark-output "$OUT" --batch-report "$EV/batch.json" --report "$EV/verify-intermotor.json"
+python3 -B -m laboratorio.verificacion.verify --generation "$GEN" --spark-output "$OUT" --batch-report "$EV/batch.json" --report "$EV/verify-intermotor.json"
 du -sh "$GEN" "$OUT" "${OUT}-events" | tee "$EV/result-sizes.txt"
 df -h . /var/lib/docker | tee "$EV/disk-after.txt"
 docker system df > "$EV/docker-after.txt"

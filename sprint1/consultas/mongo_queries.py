@@ -6,10 +6,10 @@ from bson.json_util import loads
 from pymongo import UpdateOne
 from pymongo.write_concern import WriteConcern
 
-from final.batch import TRAFFIC_THRESHOLD
-from final.mongo import primary
+from sprint2.consultas.consultas_hadoop import TRAFFIC_THRESHOLD
+from sprint1.almacenamiento.mongo import primary
 
-FIXTURES = Path(__file__).with_name('reference') / 'mongodb-demo-sintetica.json'
+FIXTURES = Path(__file__).resolve().parents[1] / 'reference/mongodb-demo-sintetica.json'
 LIMIT = 100
 ACADEMIC_COLLECTIONS = ('sensor_types', 'sensors', 'readings', 'dynamic_information')
 TITLES = {

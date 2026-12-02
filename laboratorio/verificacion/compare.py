@@ -6,9 +6,9 @@ from pathlib import Path
 from statistics import median
 from time import perf_counter
 
-from final.manage import DEFAULT_BATCH_REPORT, DEFAULT_GENERATION, DEFAULT_SPARK_OUTPUT, hdfs
-from final.mongo import primary
-from final.postgres import connection
+from laboratorio.manage import DEFAULT_BATCH_REPORT, DEFAULT_GENERATION, DEFAULT_SPARK_OUTPUT, hdfs
+from sprint1.almacenamiento.mongo import primary
+from sprint1.almacenamiento.postgres import connection
 
 KEYS = ('source_id', 'measurement_type', 'unit')
 

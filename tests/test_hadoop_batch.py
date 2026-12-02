@@ -10,7 +10,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import call, patch
 
-from final import manage, prepare
+from laboratorio import manage
+from sprint2.preparacion import prepare
 import test_prepare_datasets
 
 
@@ -24,7 +25,7 @@ def reading(value, **fields):
 
 def streaming(rows, mapper='map-analytics', reducer='reduce-analytics'):
     def run(mode, text):
-        return subprocess.run([sys.executable, '-B', 'final/batch.py', mode], input=text,
+        return subprocess.run([sys.executable, '-B', 'sprint2/consultas/consultas_hadoop.py', mode], input=text,
                               encoding='utf-8', capture_output=True, check=True).stdout
 
     mapped = run(mapper, ''.join(json.dumps(row) + '\n' for row in rows))
@@ -133,8 +134,9 @@ class HadoopBatchTests(unittest.TestCase):
             args = compose.call_args.args
             self.assertIn('mapreduce.framework.name=local', args)
             self.assertIn('mapreduce.job.reduces=1', args)
-            self.assertIn('/usr/bin/python batch.py map-analytics', args)
-            self.assertIn('/usr/bin/python batch.py reduce-analytics', args)
+            self.assertIn('/jobs/consultas/consultas_hadoop.py', args)
+            self.assertIn('/usr/bin/python consultas_hadoop.py map-analytics', args)
+            self.assertIn('/usr/bin/python consultas_hadoop.py reduce-analytics', args)
             self.assertEqual(report['input_sha256'], sha)
             hdfs.assert_called_once_with('dfs', '-cat', '/smartcity/final/manifest.json')
 

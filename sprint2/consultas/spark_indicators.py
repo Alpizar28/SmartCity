@@ -115,22 +115,44 @@ def iot_activity(df):
     windows = (df.select(*keys, F.explode(buckets).alias('bucket')).select(*keys, 'bucket.*')
                .filter(F.col('bucket_start_utc').isNotNull()).groupBy(*keys, 'granularity', 'bucket_start_utc', 'bucket_seconds')
                .count().withColumn('historical_readings_per_second', F.col('count') / F.col('bucket_seconds')))
+
     channels = df.groupBy(*keys, 'channel_id', 'station_id').agg(
-        F.count('*').alias('count'), F.min('observed_at').alias('first_observed_at'), F.max('observed_at').alias('last_observed_at'))
-    sensors = df.filter(F.col('sensor_id').isNotNull() & (F.trim('sensor_id') != '')).groupBy(
-        'sensor_id', 'data_origin').agg(F.count('*').alias('count'), F.min('observed_at').alias('first_observed_at'),
-                                     F.max('observed_at').alias('last_observed_at'))
-    sensors = sensors.withColumn('activity_rank', F.dense_rank().over(Window.partitionBy('data_origin').orderBy(F.desc('count'))))
+        F.count('*').alias('count'),
+        F.min('observed_at').alias('first_observed_at'),
+        F.max('observed_at').alias('last_observed_at'),
+    )
+
+    # SP01: ranking de sensores identificados, separado por origen de los datos.
+    sensors = (
+        df.filter(F.col('sensor_id').isNotNull() & (F.trim('sensor_id') != ''))
+        .groupBy('sensor_id', 'data_origin')
+        .agg(
+            F.count('*').alias('count'),
+            F.min('observed_at').alias('first_observed_at'),
+            F.max('observed_at').alias('last_observed_at'),
+        )
+    )
+    sensors = sensors.withColumn(
+        'activity_rank',
+        F.dense_rank().over(Window.partitionBy('data_origin').orderBy(F.desc('count'))),
+    )
+
     # Reduce a una fila por identidad/día antes de calcular varios distintos.
     channel_days = df.groupBy(*keys, 'source_day', 'channel_id', 'station_id', 'sensor_id').count()
     inventory = channel_days.groupBy(*keys, 'source_day').agg(
         F.countDistinct('channel_id').alias('channels'), F.countDistinct('station_id').alias('stations'),
         F.countDistinct(F.when(F.trim('sensor_id') != '', F.col('sensor_id'))).alias('linked_sensors'),
         F.sum('count').alias('count'))
-    return {'iot_windows_utc': windows, 'iot_channel_activity': channels, 'iot_daily_inventory': inventory,
-            'SP01_sensors': sensors}
+
+    return {
+        'iot_windows_utc': windows,
+        'iot_channel_activity': channels,
+        'iot_daily_inventory': inventory,
+        'SP01_sensors': sensors,
+    }
 
 
+# SP10: reporte consolidado de indicadores.
 def consolidated(spark, frames):
     rows = []
 
@@ -154,6 +176,7 @@ def consolidated(spark, frames):
             frame = frame.filter(condition)
         return frame.agg(formula.alias('value'), F.min(period).alias('period_start'), F.max(period).alias('period_end'))
 
+    # Movilidad.
     profile = 'mobility_hourly'
     for name, unit, formula, limit in [
         ('estimated_vehicle_passages', 'passages', F.sum('estimated_passages'), 'Sampled detector passages, not unique vehicles'),
@@ -161,6 +184,8 @@ def consolidated(spark, frames):
         ('mean_congestion_urb', 'index_0_100', F.try_divide(F.sum(F.col('mean_urb_load_index') * F.col('load_count')), F.sum('load_count')), 'Municipal load index, URB only')]:
         indicator(name, 'mobility', 'MAD-TRAFFIC', 'Madrid', unit, 'generation', 'derived', profile, limit,
                   get(profile, formula, 'source_day', F.col('all_zones') == 1))
+
+    # Medioambiente y alertas.
     for name, kind, unit, source in [('mean_temperature', 'MAD-METEO:83', 'degC', 'MAD-METEO'),
                                       ('mean_humidity', 'MAD-METEO:86', 'percent', 'MAD-METEO'),
                                       ('mean_pm25', 'MAD-AIR:9', 'ug/m3', 'MAD-AIR')]:
@@ -173,6 +198,8 @@ def consolidated(spark, frames):
     indicator('environment_lab_alerts', 'environment', 'MAD-AIR', 'Madrid', 'events', 'generation', 'derived',
               'environment_alerts', 'Lab exceedances only; periods are evaluable station-days',
               coverage.crossJoin(alerts).select(F.when(F.col('value') > 0, F.col('alerts')).alias('value'), 'period_start', 'period_end'))
+
+    # Actividad: lecturas, canales, eventos y sensores físicos.
     for name, unit, formula in [('observed_readings', 'readings', F.sum('count')),
                                 ('observed_channels', 'channels', F.countDistinct('channel_id'))]:
         observed = frames['iot_channel_activity'].filter(F.col('data_origin') == 'observed')
@@ -187,6 +214,8 @@ def consolidated(spark, frames):
     indicator('physical_sensor_count', 'iot', 'main_observations', 'Madrid', 'sensors', 'generation', 'derived_from_observed',
               'SP01_sensors', 'Only explicit observed identities; no inferred devices',
               physical.select(F.when(F.col('linked') > 0, F.col('linked')).alias('value'), 'period_start', 'period_end'))
+
+    # Energía y fuentes complementarias.
     for name, city, source, grain, product, period, formula, limit in [
         ('selected_energy_total', 'Madrid', 'MAD-ENERGY', 'generation', 'energy_madrid_monthly', 'period_month', F.sum('total_kwh'), 'Selected buildings, changing monthly coverage'),
         ('monthly_energy_peak', 'Madrid', 'MAD-ENERGY', 'month', 'energy_madrid_monthly', 'period_month', F.max('total_kwh'), 'Peak monthly total among selected buildings; period bounds refer to search'),
@@ -203,7 +232,10 @@ def consolidated(spark, frames):
         ('madrid_hourly_energy', 'energy', 'MAD-ENERGY', 'kWh', 'Madrid input is monthly'),
         ('observed_accidents', 'mobility', 'MAD-CRASH', 'incidents', 'Available separately through MongoDB MG08, not Spark')]:
         indicator(name, category, source, 'Madrid', unit, 'not_applicable', 'not_available', None, limit)
+
     result = rows[0]
+
     for row in rows[1:]:
         result = result.unionByName(row)
+
     return result

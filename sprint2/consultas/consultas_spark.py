@@ -14,12 +14,8 @@ import time
 
 from pyspark.sql import SparkSession, Window, functions as F, types as T
 
-if __package__:
-    from final import spark_energy, spark_indicators as indicators, supplement
-else:  # spark-submit ejecuta el archivo desde el mount /jobs.
-    import spark_energy
-    import spark_indicators as indicators
-    import supplement
+from sprint2.consultas import spark_energy, spark_indicators as indicators
+from sprint2.preparacion import supplement
 
 
 # Esquema fijo: Spark no infiere los tipos.
@@ -37,7 +33,8 @@ def schema():
     return T.StructType(fields)
 
 
-# SP02 por Spark SQL: eventos de la regla demo que sí traen distrito.
+# SP02 — Distribución geográfica de eventos (Spark SQL)
+# Cuenta los eventos de demostración con distrito conocido.
 EVENTOS_SQL = """
 SELECT zone_id, COUNT(*) AS count
 FROM smartcity_observations
@@ -56,54 +53,154 @@ def consulta_movilidad(spark, df):
     return spark.sql(indicators.MOBILITY_SQL)
 
 
-# SP01–SP12 y la serie horaria.
+# Consultas SP01–SP12 del dashboard. SP04 y SP09 se calculan en
+# historical_pairs(); el reporte SP10 se arma en spark_indicators.consolidated().
 def products(df):
     keys = ['source_id', 'measurement_type', 'unit']
-    daily = df.groupBy(*keys, 'source_day', 'source_year', 'source_month', 'zone_id').agg(
-        F.count('*').alias('count'), F.sum('value').alias('total_value'),
-        F.avg('value').alias('mean'), F.min('value').alias('min'), F.max('value').alias('max'),
+
+    # SP03 — Evolución temporal de indicadores urbanos
+    # Resumen diario por fuente, variable, unidad y distrito.
+    daily = df.groupBy(
+        *keys, 'source_day', 'source_year', 'source_month', 'zone_id'
+    ).agg(
+        F.count('*').alias('count'),
+        F.sum('value').alias('total_value'),
+        F.avg('value').alias('mean'),
+        F.min('value').alias('min'),
+        F.max('value').alias('max'),
         F.sum(F.col('demo_event').cast('long')).alias('demo_events'),
-        F.avg('speed_kmh').alias('speed_kmh'), F.avg('occupancy_percent').alias('occupancy_percent'),
-        F.avg('load_index').alias('load_index'))
-    categories = df.groupBy(*keys).agg(F.count('*').alias('count'), F.sum('value').alias('total_value'),
-        F.avg('value').alias('mean'), F.min('value').alias('min'), F.max('value').alias('max'))
-    channels = df.groupBy('source_id', 'channel_id', 'station_name', 'measurement_type', 'unit').count()
+        F.avg('speed_kmh').alias('speed_kmh'),
+        F.avg('occupancy_percent').alias('occupancy_percent'),
+        F.avg('load_index').alias('load_index'),
+    )
+
+    # SP08 — Agrupamiento por categorías
+    categories = df.groupBy(*keys).agg(
+        F.count('*').alias('count'),
+        F.sum('value').alias('total_value'),
+        F.avg('value').alias('mean'),
+        F.min('value').alias('min'),
+        F.max('value').alias('max'),
+    )
+
+    # SP01 — Sensores que generan más información
+    # Estos son los conteos por canal. El ranking por sensor físico está
+    # en spark_indicators.iot_activity(), en el bloque SP01_sensors.
+    channels = df.groupBy(
+        'source_id', 'channel_id', 'station_name', 'measurement_type', 'unit'
+    ).count()
+
+    # SP02 — Distribución geográfica de eventos
+    # La consulta SQL está en EVENTOS_SQL, arriba.
     events = eventos_por_zona(df)
+
+    # SP05 — Ranking de zonas con mayor actividad
+    # Este conteo es la entrada de zone_ranking(), que asigna las posiciones.
     zones = df.filter(F.col('zone_id').isNotNull()).groupBy('zone_id', *keys).count()
-    trend_window = Window.partitionBy(*keys, 'zone_id').orderBy(
-        F.unix_timestamp('source_day', 'yyyy-MM-dd')).rangeBetween(-6 * 86400, 0)
-    trend = daily.withColumn('rolling_7d', F.sum('total_value').over(trend_window) /
-                            F.sum('count').over(trend_window))
+
+    # SP06 — Tendencias por periodo
+    # Promedio móvil de siete días, ponderado por cantidad de lecturas.
+    trend_window = (
+        Window.partitionBy(*keys, 'zone_id')
+        .orderBy(F.unix_timestamp('source_day', 'yyyy-MM-dd'))
+        .rangeBetween(-6 * 86400, 0)
+    )
+    trend = daily.withColumn(
+        'rolling_7d',
+        F.sum('total_value').over(trend_window) / F.sum('count').over(trend_window),
+    )
+
+    # SP07 — Detección de anomalías
+    # Cuenta las lecturas cuyo z-score absoluto supera 3.
     baseline_keys = ['channel_id', *keys]
-    stats = df.groupBy(*baseline_keys).agg(F.avg('value').alias('baseline_mean'),
-                                       F.stddev_samp('value').alias('baseline_std'))
-    anomalies = df.join(stats, baseline_keys).filter(F.col('baseline_std') > 0).withColumn(
-        'z_score', (F.col('value') - F.col('baseline_mean')) / F.col('baseline_std'))
-    anomalies = anomalies.filter(F.abs('z_score') > 3).groupBy(*keys, 'source_year').agg(
-        F.count('*').alias('anomaly_count'), F.max(F.abs('z_score')).alias('max_abs_z'))
+    stats = df.groupBy(*baseline_keys).agg(
+        F.avg('value').alias('baseline_mean'),
+        F.stddev_samp('value').alias('baseline_std'),
+    )
+    anomalies = (
+        df.join(stats, baseline_keys)
+        .filter(F.col('baseline_std') > 0)
+        .withColumn('z_score', (F.col('value') - F.col('baseline_mean')) / F.col('baseline_std'))
+    )
+    anomalies = (
+        anomalies.filter(F.abs('z_score') > 3)
+        .groupBy(*keys, 'source_year')
+        .agg(
+            F.count('*').alias('anomaly_count'),
+            F.max(F.abs('z_score')).alias('max_abs_z'),
+        )
+    )
+
+    # SP04 — Correlación entre NO₂ y ozono
+    # SP09 — Comparación entre 2025 y 2026
+    # Los dos cálculos están separados y señalizados en historical_pairs().
     air = df.filter(F.col('source_id') == 'MAD-AIR')
     correlations, comparison = historical_pairs(air)
-    stations = df.groupBy('station_id', 'station_name', 'source_id', 'latitude', 'longitude', 'coordinate_crs').count()
-    hourly = df.withColumn('local_hour', F.hour(F.to_timestamp('original_time'))).groupBy(
-        *keys, 'source_day', 'source_year', 'source_month', 'zone_id', 'local_hour').agg(
-        F.count('*').alias('count'), F.sum('value').alias('total_value'),
-        F.min('value').alias('min'), F.max('value').alias('max'),
-        F.sum(F.col('demo_event').cast('long')).alias('demo_events'))
+
+    # SP10 — Estaciones con más lecturas
+    # El reporte «Dashboard analítico» se calcula en spark_indicators.consolidated().
+    stations = df.groupBy(
+        'station_id', 'station_name', 'source_id', 'latitude', 'longitude', 'coordinate_crs'
+    ).count()
+    # Serie horaria auxiliar para los filtros del dashboard.
+    hourly = (
+        df.withColumn('local_hour', F.hour(F.to_timestamp('original_time')))
+        .groupBy(*keys, 'source_day', 'source_year', 'source_month', 'zone_id', 'local_hour')
+        .agg(
+            F.count('*').alias('count'),
+            F.sum('value').alias('total_value'),
+            F.min('value').alias('min'),
+            F.max('value').alias('max'),
+            F.sum(F.col('demo_event').cast('long')).alias('demo_events'),
+        )
+    )
+
     traffic = df.filter(F.col('source_id') == 'MAD-TRAFFIC')
-    speed = traffic.filter((F.col('element_type') == 'M30') & indicators.finite('speed_kmh')
-                           & (F.col('speed_kmh') >= 0)).groupBy(
-        'source_day', 'zone_id').agg(
-        F.count('speed_kmh').alias('count'), F.sum('speed_kmh').alias('sum_speed_kmh'))
-    congestion = traffic.filter((F.col('element_type') == 'URB') & F.col('load_index').between(0, 100)).groupBy(
-        'source_day', 'zone_id').agg(
-        F.count('load_index').alias('count'), F.sum('load_index').alias('sum_load'))
-    return {'SP01_channels': channels, 'SP02_events': events, 'SP03_daily': daily,
-            'SP04_correlation': correlations, 'SP05_zones': zones, 'SP06_trends': trend,
-            'SP07_anomalies': anomalies, 'SP08_categories': categories,
-            'SP09_comparison': comparison, 'SP10_stations': stations, 'hourly': hourly,
-            'SP11_speed': speed, 'SP12_congestion': congestion}
+
+    # SP11 — Velocidad promedio en M-30
+    # Guarda la suma y el conteo de velocidades válidas por día y distrito.
+    speed = (
+        traffic.filter(
+            (F.col('element_type') == 'M30')
+            & indicators.finite('speed_kmh')
+            & (F.col('speed_kmh') >= 0)
+        )
+        .groupBy('source_day', 'zone_id')
+        .agg(
+            F.count('speed_kmh').alias('count'),
+            F.sum('speed_kmh').alias('sum_speed_kmh'),
+        )
+    )
+
+    # SP12 — Congestión en vías urbanas
+    # Guarda la suma y el conteo de índices de carga válidos por día y distrito.
+    congestion = (
+        traffic.filter((F.col('element_type') == 'URB') & F.col('load_index').between(0, 100))
+        .groupBy('source_day', 'zone_id')
+        .agg(
+            F.count('load_index').alias('count'),
+            F.sum('load_index').alias('sum_load'),
+        )
+    )
+
+    return {
+        'SP01_channels': channels,
+        'SP02_events': events,
+        'SP03_daily': daily,
+        'SP04_correlation': correlations,
+        'SP05_zones': zones,
+        'SP06_trends': trend,
+        'SP07_anomalies': anomalies,
+        'SP08_categories': categories,
+        'SP09_comparison': comparison,
+        'SP10_stations': stations,
+        'hourly': hourly,
+        'SP11_speed': speed,
+        'SP12_congestion': congestion,
+    }
 
 
+# SP05 — Ranking de zonas con mayor actividad: los empates comparten posición.
 def zone_ranking(zones):
     totals = zones.groupBy('zone_id').agg(F.sum('count').alias('count'))
     rank = Window.orderBy(F.desc('count'))
@@ -112,33 +209,72 @@ def zone_ranking(zones):
 
 def historical_pairs(air):
     air = air.filter((F.col('data_origin') == 'observed') & indicators.finite('value'))
-    def station_hour(kind, name):
-        return air.filter((F.col('measurement_type') == kind) & (F.col('unit') == 'ug/m3')).groupBy(
-            'station_id', 'observed_at').agg(F.avg('value').alias(name))
 
-    # Un promedio por magnitud y estación-hora antes del join evita pares many-to-many.
-    paired = station_hour('MAD-AIR:8', 'no2').join(station_hour('MAD-AIR:14', 'ozone'), ['station_id', 'observed_at'])
-    correlations = paired.agg(F.count('*').alias('paired_hours'), F.stddev_pop('no2').alias('sx'),
-                              F.stddev_pop('ozone').alias('sy'), F.corr('no2', 'ozone').alias('pearson'))
-    correlations = correlations.select('paired_hours', F.when((F.col('paired_hours') >= 2) & (F.col('sx') > 0) &
-                                       (F.col('sy') > 0), F.col('pearson')).alias('pearson_no2_ozone'))
-    common = air.filter(F.col('source_month') <= 8).withColumn(
-        'day_of_month', F.substring('source_day', 9, 2)).withColumn('hour_slot', F.col('raw_reference.column'))
+    def station_hour(kind, name):
+        return (
+            air.filter((F.col('measurement_type') == kind) & (F.col('unit') == 'ug/m3'))
+            .groupBy('station_id', 'observed_at')
+            .agg(F.avg('value').alias(name))
+        )
+
+    # SP04 — Correlación entre NO₂ y ozono
+    # Un promedio por magnitud y estación-hora evita pares múltiples.
+    paired = station_hour('MAD-AIR:8', 'no2').join(
+        station_hour('MAD-AIR:14', 'ozone'),
+        ['station_id', 'observed_at'],
+    )
+    correlations = paired.agg(
+        F.count('*').alias('paired_hours'),
+        F.stddev_pop('no2').alias('sx'),
+        F.stddev_pop('ozone').alias('sy'),
+        F.corr('no2', 'ozone').alias('pearson'),
+    )
+    correlations = correlations.select(
+        'paired_hours',
+        F.when(
+            (F.col('paired_hours') >= 2) & (F.col('sx') > 0) & (F.col('sy') > 0),
+            F.col('pearson'),
+        ).alias('pearson_no2_ozone'),
+    )
+
+    # SP09 — Comparación entre 2025 y 2026
+    # Empareja las franjas que tienen una sola lectura por año.
+    common = (
+        air.filter(F.col('source_month') <= 8)
+        .withColumn('day_of_month', F.substring('source_day', 9, 2))
+        .withColumn('hour_slot', F.col('raw_reference.column'))
+    )
     common = common.filter(F.col('hour_slot').rlike(r'^H(0[1-9]|1[0-9]|2[0-4])$'))
     pairing = ['channel_id', 'measurement_type', 'unit', 'source_month', 'day_of_month', 'hour_slot']
+
     def yearly_slots(year):
-        return (common.filter(F.col('source_year') == year).groupBy(*pairing)
-                .agg(F.count('*').alias(f'slots_{year}'), F.min('value').alias(f'value_{year}')))
+        return (
+            common.filter(F.col('source_year') == year)
+            .groupBy(*pairing)
+            .agg(
+                F.count('*').alias(f'slots_{year}'),
+                F.min('value').alias(f'value_{year}'),
+            )
+        )
 
     first, second = yearly_slots(2025), yearly_slots(2026)
-    paired_slot = F.coalesce((F.col('slots_2025') == 1) & (F.col('slots_2026') == 1), F.lit(False))
-    comparison = first.join(second, pairing, 'full').groupBy('measurement_type', 'unit', 'source_month').agg(
-        F.count(F.when(paired_slot, 1)).alias('paired_channel_hours'),
-        F.countDistinct(F.when(paired_slot, F.col('channel_id'))).alias('paired_channels'),
-        F.avg(F.when(paired_slot, F.col('value_2025'))).alias('mean_2025'),
-        F.avg(F.when(paired_slot, F.col('value_2026'))).alias('mean_2026'),
-        F.count(F.when(~paired_slot, 1)).alias('discarded_pair_keys'))
+    paired_slot = F.coalesce(
+        (F.col('slots_2025') == 1) & (F.col('slots_2026') == 1),
+        F.lit(False),
+    )
+    comparison = (
+        first.join(second, pairing, 'full')
+        .groupBy('measurement_type', 'unit', 'source_month')
+        .agg(
+            F.count(F.when(paired_slot, 1)).alias('paired_channel_hours'),
+            F.countDistinct(F.when(paired_slot, F.col('channel_id'))).alias('paired_channels'),
+            F.avg(F.when(paired_slot, F.col('value_2025'))).alias('mean_2025'),
+            F.avg(F.when(paired_slot, F.col('value_2026'))).alias('mean_2026'),
+            F.count(F.when(~paired_slot, 1)).alias('discarded_pair_keys'),
+        )
+    )
     comparison = comparison.filter(F.col('paired_channel_hours') > 0)
+
     return correlations, comparison.withColumn('delta', F.col('mean_2026') - F.col('mean_2025'))
 
 

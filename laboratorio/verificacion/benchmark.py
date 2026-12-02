@@ -10,10 +10,10 @@ import subprocess
 from time import perf_counter
 from uuid import uuid4
 
-from final.compare import KEYS
-from final.manage import DEFAULT_GENERATION, compose, hdfs
-from final.mongo import primary, replica_ports
-from final.postgres import connection
+from laboratorio.verificacion.compare import KEYS
+from laboratorio.manage import DEFAULT_GENERATION, compose, hdfs
+from sprint1.almacenamiento.mongo import primary, replica_ports
+from sprint1.almacenamiento.postgres import connection
 
 SOURCES = ('MAD-AIR', 'MAD-METEO', 'MAD-TRAFFIC')
 PER_SOURCE = 10_000
@@ -93,9 +93,10 @@ def hadoop(input_path, folder, expected):
         compose('exec', '-T', '-e', 'HADOOP_HEAPSIZE_MAX=256', 'namenode', 'hadoop', 'jar',
                 '/opt/hadoop/share/hadoop/tools/lib/hadoop-streaming-3.4.1.jar',
                 '-D', 'mapreduce.framework.name=local', '-D', 'mapreduce.job.reduces=1',
-                '-D', 'mapreduce.task.io.sort.mb=16', '-files', '/jobs/batch.py',
+                '-D', 'mapreduce.task.io.sort.mb=16', '-files', '/jobs/consultas/consultas_hadoop.py',
                 '-input', input_path, '-output', output,
-                '-mapper', '/usr/bin/python batch.py map', '-reducer', '/usr/bin/python batch.py reduce')
+                '-mapper', '/usr/bin/python consultas_hadoop.py map',
+                '-reducer', '/usr/bin/python consultas_hadoop.py reduce')
         lines = hdfs('dfs', '-cat', f'{output}/part-*').splitlines()
         return {tuple(key.split('|')): int(n) for key, n in (line.split('\t') for line in lines)}
 
@@ -107,7 +108,8 @@ def spark(input_path, expected):
                      '--master', 'spark://spark-master:7077', '--executor-memory', '1g',
                      '--conf', 'spark.cores.max=2', '--conf', 'spark.driver.host=spark-driver',
                      '--conf', 'spark.sql.shuffle.partitions=2',
-                     '/jobs/benchmark_spark.py', 'hdfs://namenode:9000' + input_path, COUNT_SQL, str(RUNS), *KEYS)
+                     '/jobs/sprint2/verificacion/benchmark_spark.py', 'hdfs://namenode:9000' + input_path,
+                     COUNT_SQL, str(RUNS), *KEYS)
     line = next(line for line in result.stdout.splitlines() if line.startswith('BENCHMARK '))
     report = json.loads(line.removeprefix('BENCHMARK '))
     if len(report['counts']) != RUNS or any({tuple(row[:3]): row[3] for row in run} != expected

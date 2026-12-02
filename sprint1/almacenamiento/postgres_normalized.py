@@ -9,14 +9,14 @@ import re
 from psycopg.errors import DuplicateDatabase
 from psycopg.rows import dict_row
 
-from final.postgres import connection
+from sprint1.almacenamiento.postgres import connection
 from sprint1.basico.preparar_v2 import stable_id, verificar_paquete
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 V2 = ROOT / 'research/datasets/private_results/expanded-v2-2025-01'
-DDL = ROOT / 'final/sql/esquema-3nf.sql'
-QUERIES = ROOT / 'final/sql/consultas-3nf.sql'
-DISTRICTS = ROOT / 'final/reference/distritos-madrid.json'
+DDL = ROOT / 'sprint1/sql/esquema-3nf.sql'
+QUERIES = ROOT / 'sprint1/sql/consultas-3nf.sql'
+DISTRICTS = ROOT / 'sprint1/reference/distritos-madrid.json'
 TITLES = {
     'PG01': 'Sensores por tipo',
     'PG02': 'Sensores por ubicación',

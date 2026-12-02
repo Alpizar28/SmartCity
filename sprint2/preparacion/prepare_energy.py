@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import re
 
-from final.prepare import canonical, digest, numeric, seal, stable_id
+from sprint2.preparacion.prepare import ROOT, canonical, digest, numeric, seal, stable_id
 
 
 MAD_RAW = 'raw/MAD-ENERGY-file.attempt1.bin'
@@ -156,8 +156,8 @@ def prepare_energy(dataset_root, external_manifest, output, scenario):
         'examined': examined, 'count': count, 'excluded': sum(reasons.values()),
         'exclusions_by_reason': dict(reasons), 'duplicates': reasons['duplicate'],
         'input_hashes': {'csv': sha, 'external_manifest': digest(external_manifest)},
-        'code_hashes': {'final/prepare_energy.py': digest(__file__),
-                        'final/prepare.py': digest(Path(__file__).with_name('prepare.py'))},
+        'code_hashes': {str(path.relative_to(ROOT)): digest(path) for path in
+                        (Path(__file__), Path(__file__).with_name('prepare.py'))},
         'output_hashes': {f: digest(output / f) for f in (name, 'quarantine.jsonl')},
         'dictionary_url': (MAD_URL + '/resource/300430-2-consumo-energia-edificios/download/300430-2-consumo-energia-edificios.pdf'
                            if madrid else 'https://doc.ukdataservice.ac.uk/doc/7857/mrdoc/pdf/7857_userguide.pdf'),

@@ -9,9 +9,10 @@ import statistics
 import time
 
 import pyarrow.parquet as pq
-from final.manage import DEFAULT_BATCH_REPORT, DEFAULT_GENERATION, DEFAULT_SPARK_OUTPUT
-from final.postgres import query as postgres_query, materialize
-from final.mongo import query as mongo_query, primary
+from laboratorio.manage import DEFAULT_BATCH_REPORT, DEFAULT_GENERATION, DEFAULT_SPARK_OUTPUT
+from sprint1.almacenamiento.postgres import query as postgres_query, materialize
+from sprint1.almacenamiento.mongo import query as mongo_query, primary
+from sprint2.verificacion.huellas import coincide_huella_consulta
 
 
 def normalized(rows):
@@ -45,7 +46,7 @@ def verify(generation, output, batch_report):
     summary = json.loads((output / 'summary.json').read_text())
     if summary['status'] != 'PASS' or summary['input_records'] != manifest['count']:
         raise ValueError('Unfinished or mismatched Spark generation')
-    if hashlib.sha256(Path(__file__).with_name('spark_job.py').read_bytes()).hexdigest() != summary['code_sha256']:
+    if not coincide_huella_consulta('consultas_spark.py', summary['code_sha256']):
         raise ValueError('Spark code changed since execution')
     if hashlib.sha256((generation / 'manifest.json').read_bytes()).hexdigest() != summary['input_manifest_sha256']:
         raise ValueError('Manifest changed since Spark execution')
@@ -63,7 +64,7 @@ def verify(generation, output, batch_report):
             raise ValueError('Expected primary, secondary and arbiter')
     batch = json.loads(batch_report.read_text())
     if (batch.get('status') != 'EXECUTED' or batch.get('input_sha256') != input_hash
-            or batch.get('batch_code_sha256') != hashlib.sha256(Path(__file__).with_name('batch.py').read_bytes()).hexdigest()):
+             or not coincide_huella_consulta('consultas_hadoop.py', batch.get('batch_code_sha256'))):
         raise ValueError('MapReduce report belongs to another generation or code version')
     batch_counts = {}
     for line in batch['counts'].splitlines():
