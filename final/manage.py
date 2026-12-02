@@ -302,6 +302,7 @@ def batch(activity=False, *, analytics=False):
         '-D', 'mapreduce.map.java.opts=-Xmx128m', '-D', 'mapreduce.reduce.java.opts=-Xmx128m',
         '-D', 'mapreduce.local.map.tasks.maximum=1',
         '-D', 'mapreduce.task.io.sort.mb=16',
+        '-D', 'mapreduce.map.output.compress=true',
         # The local reducer shares this JVM; spill shuffle inputs instead of filling its heap.
         '-D', 'mapreduce.reduce.shuffle.memory.limit.percent=0.0',
         '-files', '/jobs/batch.py', '-input', HDFS_OBSERVATIONS, '-cmdenv', 'PYTHONIOENCODING=UTF-8',

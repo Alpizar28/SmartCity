@@ -52,7 +52,7 @@ PY
 python -m final.verify_spark --generation data/final --spark-output data/spark-cluster \
   --hadoop-report data/reportes-local/batch-analytics.json \
   --hadoop-tsv data/reportes-local/batch-analytics.tsv --verify-hadoop-hdfs
-streamlit run final/dashboard.py
+streamlit run final/dashboard.py --server.address 127.0.0.1
 ```
 
 ## Reusar y detener el laboratorio
@@ -64,6 +64,15 @@ ya creado. Los valores por defecto, todos publicados en `127.0.0.1`, son:
 `SMARTCITY_SPARK_UI_PORT=18080`. Si alguno está ocupado, exportá otros
 valores **antes** de arrancar y usá el mismo entorno para los clientes Python y el panel.
 No reutilicés el nombre o el puerto de otra instalación.
+
+Ejemplo sin secretos para reutilizar un conjunto alterno de puertos (la
+contraseña y la llave local se generan al ejecutar `up`):
+
+```bash
+export COMPOSE_PROJECT_NAME=smartcity-entrega-lab
+export SMARTCITY_POSTGRES_PORT=55456 SMARTCITY_MONGO1_PORT=57127 SMARTCITY_MONGO2_PORT=57128
+export SMARTCITY_HDFS_UI_PORT=19880 SMARTCITY_SPARK_UI_PORT=18090
+```
 
 `up` puede repetirse sobre el mismo proyecto; `ready` verifica un laboratorio ya
 arrancado y completa la inicialización de MongoDB si falta. Para equipos lentos,

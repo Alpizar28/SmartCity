@@ -646,10 +646,22 @@ def show_station_map(data):
     stations = points.groupby(['station_id', 'station_name', 'zone_id', 'latitude', 'longitude'],
                               dropna=False, as_index=False)['count'].sum()
     st.metric('Estaciones verificadas', number(stations['station_id'].nunique()))
-    st.map(stations, latitude='latitude', longitude='longitude')
     districts = stations['zone_id'].map(lambda zone: district_label(zone) if pd.notna(zone) else 'Sin distrito')
-    st.dataframe(stations.assign(zone_id=districts).rename(columns={
-        'station_name': 'Estación', 'zone_id': 'Distrito', 'count': 'Lecturas',
+    stations = stations.assign(district=districts)
+    # La proyección dibuja los puntos verificados sin teselas externas ni WebGL.
+    map_chart = alt.Chart(stations).mark_circle(size=48, opacity=0.76).encode(
+        longitude='longitude:Q',
+        latitude='latitude:Q',
+        color=alt.Color('district:N', title='Distrito', legend=None),
+        tooltip=[alt.Tooltip('station_name:N', title='Estación'), alt.Tooltip('district:N', title='Distrito'),
+                 alt.Tooltip('latitude:Q', title='Latitud', format='.5f'),
+                 alt.Tooltip('longitude:Q', title='Longitud', format='.5f'),
+                 alt.Tooltip('count:Q', title='Lecturas')],
+    ).project(type='mercator').properties(height=330)
+    st.altair_chart(map_chart, width='stretch')
+    st.caption('Mapa de puntos en coordenadas WGS84, sin mapa base.')
+    st.dataframe(stations.rename(columns={
+        'district': 'Distrito', 'station_name': 'Estación', 'count': 'Lecturas',
     })[['Estación', 'Distrito', 'Lecturas']], hide_index=True)
     st.caption('Fuente: Spark y cartografía oficial del Ayuntamiento de Madrid. Ubicación verificada para el mes, no un inventario de sensores físicos.')
 
@@ -919,86 +931,6 @@ def show_measurements(daily, measurement, unit, engine, *, show_extrema=False):
     if not len(zones):
         st.caption('Esta medición no tiene distritos asignados en el conjunto de datos.')
 
-#KPIs de cada tecnología
-def show_tech_kpis(engine, daily):
-    with st.container(border=True, key='results'):
-        st.header(f'KPIs · {engine}', anchor=False)
-
-        if engine == 'Spark':
-            summary_file = OUTPUT / 'summary.json'
-            if not summary_file.exists() and daily.empty:
-                st.info('Aún no hay métricas de Spark disponibles.')
-                return
-            summary = {}
-            if summary_file.exists():
-                try:
-                    summary = json.loads(summary_file.read_text(encoding='utf-8'))
-                except (OSError, ValueError):
-                    summary = {}
-            c1, c2, c3 = st.columns(3)
-            input_recs = summary.get('input_records')
-            c1.metric('Registros procesados', number(input_recs) if input_recs else number(int(daily['count'].sum())) if not daily.empty else '—')
-            c2.metric('Particiones / Productos', f"{summary.get('input_partitions', '—')} / {len(summary.get('products', {})) or len(SPARK_VIEWS)}")
-            c3.metric('Días con datos', number(daily['source_day'].nunique()) if not daily.empty else '—')
-            st.caption('Fuente: Spark · summary.json y salidas agregadas')
-
-        elif engine == 'PostgreSQL':
-            c1, c2, c3 = st.columns(3)
-            try:
-                pg03 = postgres_normalized_query('PG03')
-                activos = sum(r.get('sensor_count', 0) for r in pg03 if str(r.get('administrative_status', '')).lower().startswith('activ'))
-                inactivos = sum(r.get('sensor_count', 0) for r in pg03 if str(r.get('administrative_status', '')).lower().startswith('inactiv'))
-                c1.metric('Sensores activos (3FN)', number(activos))
-                c2.metric('Sensores inactivos (3FN)', number(inactivos))
-            except (InvalidCatalogName, UndefinedTable, OSError, PostgresError):
-                c1.metric('Sensores activos (3FN)', 'No cargado')
-                c2.metric('Sensores inactivos (3FN)', 'No cargado')
-
-            if not daily.empty:
-                m0, u0 = measurements[0] if (measurements := measurement_options(daily)) else ('MAD-AIR:8', 'ug/m3')
-                s_day = daily[daily['measurement_type'].eq(m0) & daily['unit'].eq(u0)]
-                try:
-                    rows = query_daily('PostgreSQL', m0, u0, s_day['source_day'].min().date(), s_day['source_day'].max().date(), None)
-                    c3.metric('Lecturas ref. PG', number(int(rows['count'].sum())) if not rows.empty else '0')
-                except (OSError, RuntimeError, PostgresError):
-                    c3.metric('Lecturas ref. PG', 'Error')
-            else:
-                c3.metric('Lecturas ref. PG', '—')
-            st.caption('Fuente: PostgreSQL · modelo normalizado y agregados diarios')
-
-        elif engine == 'MongoDB':
-            c1, c2, c3 = st.columns(3)
-            try:
-                cov = incident_coverage()
-                if cov:
-                    first, last, zones = cov
-                    cats = incidents_by_category(first, last, None)
-                    c1.metric('Accidentes registrados', number(sum(r['count'] for r in cats)))
-                    c2.metric('Categorías de incidentes', number(len(cats)))
-                    c3.metric('Distritos con cobertura', number(len([z for z in zones if z is not None])))
-                else:
-                    c1.metric('Accidentes registrados', '0')
-                    c2.metric('Categorías de incidentes', '0')
-                    c3.metric('Distritos con cobertura', '0')
-            except (OSError, RuntimeError, PyMongoError):
-                c1.metric('Accidentes registrados', 'Sin conexión')
-                c2.metric('Categorías de incidentes', '—')
-                c3.metric('Distritos con cobertura', '—')
-            st.caption('Fuente: MongoDB · colecciones de incidentes y mediciones')
-
-        elif engine == 'Hadoop':
-            c1, c2 = st.columns(2)
-            try:
-                report = json.loads(BATCH_REPORT.read_text(encoding='utf-8'))
-                dest = report.get('destination')
-                rows = read_batch_counts(dest) if report.get('status') == 'EXECUTED' and dest else []
-                total_batch = sum(cnt for _, cnt in rows)
-                c1.metric('Lecturas batch (HDFS)', number(total_batch))
-                c2.metric('Tipos/claves agregadas', number(len(rows)))
-            except (OSError, ValueError, subprocess.SubprocessError):
-                c1.metric('Lecturas batch (HDFS)', 'No disponible')
-                c2.metric('Tipos/claves agregadas', '—')
-            st.caption('Fuente: Hadoop MapReduce · conteos en HDFS')
 
 KPI_CATALOG = {
     'Movilidad': [
