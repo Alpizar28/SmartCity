@@ -111,7 +111,7 @@ def iot_activity(df):
     time = F.to_timestamp('observed_at')
     buckets = F.array(*(F.struct(F.lit(grain).alias('granularity'), F.date_trunc(grain, time).alias('bucket_start_utc'),
                                 F.lit(seconds).alias('bucket_seconds'))
-                        for grain, seconds in [('minute', 60), ('hour', 3600), ('day', 86400)]))
+                        for grain, seconds in [('second', 1), ('minute', 60), ('hour', 3600), ('day', 86400)]))
     windows = (df.select(*keys, F.explode(buckets).alias('bucket')).select(*keys, 'bucket.*')
                .filter(F.col('bucket_start_utc').isNotNull()).groupBy(*keys, 'granularity', 'bucket_start_utc', 'bucket_seconds')
                .count().withColumn('historical_readings_per_second', F.col('count') / F.col('bucket_seconds')))

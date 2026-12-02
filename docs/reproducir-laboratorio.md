@@ -20,7 +20,8 @@ export COMPOSE_PROJECT_NAME=smartcity-entrega-lab
 mkdir -p data/releases data/reportes-local
 ZIP="${ZIP:-data/releases/SmartCity_DATASET_COMPLETO_PRIVADO.zip}"
 V2=research/datasets/private_results/expanded-v2-2025-01
-# Colocá el paquete autorizado en "$ZIP" y verificá su SHA-256 antes de extraer.
+# Colocá el paquete autorizado en "$ZIP" y cotejá el SHA-256 publicado.
+unzip -tq "$ZIP"
 unzip -n "$ZIP" "$V2/*"
 
 # Espera HDFS, los dos DataNodes, los dos workers Spark, PostgreSQL y el primario de MongoDB.
@@ -28,6 +29,7 @@ python -m final.manage up
 python -m final.manage status
 python -m final.prepare --archive "$ZIP" --v2 "$V2" --include-meteo --output data/final
 python -m final.manage upload --report data/reportes-local/upload.json
+python -m final.manage upload-csv --report data/reportes-local/hdfs-csv.json
 python -m final.manage demo-hdfs --report data/reportes-local/hdfs-demo.json
 python -m final.manage batch --report data/reportes-local/batch.json
 python -m final.manage batch-activity --report data/reportes-local/batch-activity.json
@@ -79,6 +81,32 @@ y otro proyecto Compose**, con puertos libres. Para detener solo el laboratorio
 de esta sesión, `python -m final.manage stop` conserva sus contenedores y volúmenes.
 Hadoop Streaming usa MapReduce **local** y lee HDFS replicado; Spark sí utiliza
 los dos workers del laboratorio. Ambos nodos de HDFS y los dos workers comparten host.
+Los verificadores requieren informes de Hadoop nuevos con el hash del JSONL y del
+mapper/reducer de la misma corrida. Los informes históricos sin esos campos no
+permiten acreditar que se verificó la misma generación.
 
 Los escenarios de energía, geografía, CO₂ y recorridos se preparan por separado.
 Ver [fuentes y ejecución](fuentes-complementarias.md).
+
+## Esquema y demostraciones del Sprint 1
+
+`python -m final.postgres_normalized` carga el v2 sellado en `smartcity_normalized`.
+Con el laboratorio arriba, `docker compose exec` debe usar el mismo proyecto y
+archivo Compose. Para ejecutar el SQL de integridad desde la raíz sin copiarlo al
+contenedor y sin conservar las filas de prueba:
+
+```bash
+python - <<'PY'
+from pathlib import Path
+from final.manage import compose
+
+print(compose('exec', '-T', 'postgres', 'psql', '-U', 'smartcity', '-d',
+              'smartcity_normalized', '-v', 'ON_ERROR_STOP=1',
+              input_text=Path('tests/integration/postgres_3nf.sql').read_text()).stdout)
+PY
+```
+
+En el panel, PostgreSQL expone PG01–PG10 y MongoDB expone MG01–MG10. Para CRUD
+de MongoDB usá los [ejemplos aislados](referencia-tecnica.md#consultas-y-evidencia)
+en una base local del laboratorio. `scripts/validar_v2.py` pertenecía al flujo
+histórico; la guía actual usa `final.verify` y `final.verify_spark`.

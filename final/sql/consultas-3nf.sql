@@ -64,9 +64,8 @@ WHERE smartcity.sensors.installation_date IS NOT NULL
 GROUP BY EXTRACT(YEAR FROM smartcity.sensors.installation_date)
 ORDER BY installation_year;
 
--- PG07: sensores con canal asociado pero sin lecturas en enero de 2025 (Madrid).
+-- PG07: sensores con canal asociado pero sin lecturas en el lote cargado.
 -- Sin relación sensor-canal no hay evidencia para evaluar actividad: excluirlos.
--- La ventana es [2025-01-01, 2025-02-01), no una afirmación de avería o estado.
 SELECT
     smartcity.sensors.sensor_id
 FROM smartcity.sensors
@@ -81,8 +80,6 @@ AND NOT EXISTS (
     INNER JOIN smartcity.observations
         ON smartcity.observations.channel_id = smartcity.channel_contract.channel_id
     WHERE smartcity.channel_contract.sensor_id = smartcity.sensors.sensor_id
-      AND smartcity.observations.observed_at >= TIMESTAMPTZ '2025-01-01 00:00:00+01'
-      AND smartcity.observations.observed_at < TIMESTAMPTZ '2025-02-01 00:00:00+01'
 )
 ORDER BY smartcity.sensors.sensor_id;
 

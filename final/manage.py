@@ -205,9 +205,12 @@ def upload(generation):
     hdfs('dfs', '-put', f'/inputs/{name}/observations.jsonl', '/smartcity/final/observations.jsonl')
     hdfs('dfs', '-put', f'/inputs/{name}/manifest.json', '/smartcity/final/manifest.json')
     hdfs('dfs', '-setrep', '-w', '2', '/smartcity/final/observations.jsonl')
+    blocks = hdfs('fsck', '/smartcity/final/observations.jsonl', '-files', '-blocks', '-locations')
+    if 'Status: HEALTHY' not in blocks:
+        raise ValueError('HDFS did not report healthy blocks for the published observations')
     return {'status': 'PASS', 'datanodes': report,
             'files': hdfs('dfs', '-ls', '/smartcity/final'),
-            'blocks': hdfs('fsck', '/smartcity/final/observations.jsonl', '-files', '-blocks', '-locations'),
+            'blocks': blocks,
             'input_sha256': manifest['output_hashes']['observations.jsonl'],
             'limits': 'Two containers on one host, permissions disabled only in isolated network'}
 
@@ -289,11 +292,10 @@ def batch(activity=False, *, analytics=False):
     mapper = {'analytics': 'map-analytics', 'activity': 'map-activity', 'counts': 'map'}[job]
     reducer = 'reduce-analytics' if analytics else 'reduce'
     destination = f'/smartcity/batch-{job}-' + datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')
-    if analytics:
-        uploaded = json.loads(hdfs('dfs', '-cat', '/smartcity/final/manifest.json'))
-        if uploaded.get('status') != 'PREPARED' or uploaded.get('contract') != 'smartcity-analytics-v1':
-            raise ValueError('Unexpected HDFS input manifest')
-        input_sha256 = uploaded['output_hashes']['observations.jsonl']
+    uploaded = json.loads(hdfs('dfs', '-cat', '/smartcity/final/manifest.json'))
+    if uploaded.get('status') != 'PREPARED' or uploaded.get('contract') != 'smartcity-analytics-v1':
+        raise ValueError('Unexpected HDFS input manifest')
+    input_sha256 = uploaded['output_hashes']['observations.jsonl']
     result = compose('exec', '-T', '-e', 'HADOOP_HEAPSIZE_MAX=256', 'namenode', 'hadoop', 'jar',
         '/opt/hadoop/share/hadoop/tools/lib/hadoop-streaming-3.4.1.jar',
         '-D', 'mapreduce.framework.name=local', '-D', 'mapreduce.job.reduces=1',
@@ -307,11 +309,11 @@ def batch(activity=False, *, analytics=False):
         '-reducer', f'/usr/bin/python batch.py {reducer}')
     report = {'status': 'EXECUTED', 'mode': 'Hadoop MapReduce local framework, HDFS distributed storage',
             'stdout': result.stdout, 'stderr': result.stderr,
-            'destination': destination}
+            'destination': destination, 'input_sha256': input_sha256,
+            'batch_code_sha256': sha256_file(Path(__file__).with_name('batch.py'))}
     if analytics:
-        report.update(input_sha256=input_sha256, format='smartcity-hadoop-analytics-v1',
-                      result_pattern=destination + '/part-*', input=HDFS_OBSERVATIONS,
-                      batch_code_sha256=sha256_file(Path(__file__).with_name('batch.py')))
+        report.update(format='smartcity-hadoop-analytics-v1',
+                      result_pattern=destination + '/part-*', input=HDFS_OBSERVATIONS)
     else:
         report['counts'] = hdfs('dfs', '-cat', destination + '/part-*')
     return report

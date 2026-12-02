@@ -28,4 +28,39 @@ CROSS JOIN (VALUES
  ('before',TIMESTAMPTZ '2024-12-31 23:59:59.999999+01'),
  ('outside',TIMESTAMPTZ '2025-02-01 00:00:00+01'),
  ('multi',TIMESTAMPTZ '2025-01-31 23:59:59.999999+01')) v(label,t);
+
+DO $$
+DECLARE
+    test_reading smartcity.observations%ROWTYPE;
+BEGIN
+    SELECT * INTO STRICT test_reading
+    FROM smartcity.observations WHERE measurement_id = 'test-measurement-start';
+    IF (SELECT count(*) FROM smartcity.channel_sensors WHERE sensor_id LIKE 'test-sensor-%') <> 6 THEN
+        RAISE EXCEPTION 'Faltan vínculos de prueba';
+    END IF;
+    BEGIN
+        INSERT INTO smartcity.observations SELECT test_reading.*;
+        RAISE EXCEPTION 'Se aceptó una llave primaria duplicada';
+    EXCEPTION WHEN unique_violation THEN NULL;
+    END;
+    BEGIN
+        INSERT INTO smartcity.locations(location_id, zone_id)
+        VALUES ('test-location-invalid', 'test-zone-absent');
+        RAISE EXCEPTION 'Se aceptó una zona inexistente';
+    EXCEPTION WHEN foreign_key_violation THEN NULL;
+    END;
+    BEGIN
+        UPDATE smartcity.sensors SET administrative_status = 'invalid'
+        WHERE sensor_id = 'test-sensor-empty';
+        RAISE EXCEPTION 'Se aceptó un estado inválido';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    BEGIN
+        test_reading.measurement_id := 'test-measurement-duplicate-slot';
+        INSERT INTO smartcity.observations SELECT test_reading.*;
+        RAISE EXCEPTION 'Se aceptó una lectura duplicada por canal e instante';
+    EXCEPTION WHEN unique_violation THEN NULL;
+    END;
+END;
+$$;
 ROLLBACK;

@@ -71,10 +71,12 @@ def products(df):
         F.min('value').alias('min'), F.max('value').alias('max'),
         F.sum(F.col('demo_event').cast('long')).alias('demo_events'))
     traffic = df.filter(F.col('source_id') == 'MAD-TRAFFIC')
-    speed = traffic.filter((F.col('element_type') == 'M30') & F.col('speed_kmh').isNotNull()).groupBy(
+    speed = traffic.filter((F.col('element_type') == 'M30') & indicators.finite('speed_kmh')
+                           & (F.col('speed_kmh') >= 0)).groupBy(
         'source_day', 'zone_id').agg(
         F.count('speed_kmh').alias('count'), F.sum('speed_kmh').alias('sum_speed_kmh'))
-    congestion = traffic.filter(F.col('load_index').isNotNull()).groupBy('source_day', 'zone_id').agg(
+    congestion = traffic.filter((F.col('element_type') == 'URB') & F.col('load_index').between(0, 100)).groupBy(
+        'source_day', 'zone_id').agg(
         F.count('load_index').alias('count'), F.sum('load_index').alias('sum_load'))
     return {'SP01_channels': channels, 'SP02_events': events, 'SP03_daily': daily,
             'SP04_correlation': correlations, 'SP05_zones': zones, 'SP06_trends': trend,

@@ -8,6 +8,8 @@ import json
 import math
 import sys
 
+TRAFFIC_THRESHOLD = 2000
+
 
 def mapper(lines):
     for line in lines:
@@ -78,7 +80,7 @@ def analytics_mapper(lines):
                 reason = 'unit' if unit != 'degC' else 'value'
                 print('temperature_rejected|%s|%s\t1' % (month, reason))
         if (origin == 'observed' and source == 'MAD-TRAFFIC' and kind == 'MAD-TRAFFIC:intensidad' and unit == 'veh/h'
-                and row.get('demo_event') is True and valid and value > 2000):
+                and row.get('demo_event') is True and valid and value > TRAFFIC_THRESHOLD):
             zone = row.get('zone_id')
             if zone:
                 print('event_demo|%s|%s|known|%s\t1' % (source, month, zone))

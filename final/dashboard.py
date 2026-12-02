@@ -50,8 +50,10 @@ ENGINES = {'PostgreSQL': postgres_query, 'MongoDB': mongo_query}
 ACCIDENTS = ('accidents', '')
 HADOOP_COUNTS = ('hadoop_counts', '')
 HADOOP_TEMPERATURE = ('hadoop_temp_hist', '')
+HADOOP_TOP_SENSOR = ('hadoop_top_sensor', '')
 HADOOP_ACTIVITY = {
     ('hadoop_channels', ''): 'Cantidad de mediciones por sensor',
+    HADOOP_TOP_SENSOR: 'Sensor que produjo mayor cantidad de datos',
     HADOOP_TEMPERATURE: 'Temperatura promedio histórica',
     ('hadoop_events', ''): 'Cantidad de eventos por zona',
     ('hadoop_months', ''): 'Comportamiento de los sensores durante un período',
@@ -60,6 +62,7 @@ MONGO_EXTREMA = ('mongo_extrema', '')
 PG_OPTIONS = {(code, ''): title for code, title in PG_TITLES.items()}
 MG_OPTIONS = {(code, ''): title for code, title in mongo_queries.TITLES.items()}
 SPARK_VIEWS = {
+    ('spark_sensors', ''): ('Sensores que generan más información', 'SP01_sensors'),
     ('spark_channels', ''): ('Canales que generan más información', 'SP01_channels'),
     ('spark_events', ''): ('Distribución geográfica de eventos', 'SP02_events'),
     ('spark_daily_evolution', ''): ('Evolución temporal de indicadores urbanos (SP03_daily)', 'SP03_daily'),
@@ -71,7 +74,7 @@ SPARK_VIEWS = {
     ('spark_comparison', ''): ('Comparación entre 2025 y 2026', 'SP09_comparison'),
     ('spark_stations', ''): ('Estaciones con más lecturas', 'SP10_stations'),
     ('spark_map', ''): ('Mapa de estaciones verificadas', 'station_geography_monthly'),
-    ('spark_consolidated', ''): ('Dashboard analítico', 'SP03_daily'),
+    ('spark_consolidated', ''): ('Dashboard analítico', 'SP10_indicators'),
 }
 DAILY_COLUMNS = ['source_day', 'measurement_type', 'unit', 'zone_id', 'count', 'total_value']
 AIR_COLOR = '#2451c6'
@@ -167,8 +170,8 @@ def read_daily(output, fingerprint):
 
 
 @st.cache_data(ttl=60, max_entries=32, show_spinner=False)
-def query_daily(engine, measurement, unit, start, end, zone):
-    rows = pd.DataFrame.from_records(ENGINES[engine](measurement, start, end, zone),
+def query_daily(engine, measurement, unit, start, end, zone, hour_start=0, hour_end=23):
+    rows = pd.DataFrame.from_records(ENGINES[engine](measurement, start, end, zone, hour_start, hour_end),
                                      columns=['source_day', 'unit', 'count', 'total_value'])
     rows['source_day'] = pd.to_datetime(rows['source_day'])
     return rows[rows['unit'].eq(unit)]
@@ -333,9 +336,9 @@ def show_postgres_query(selection):
     code = selection[0]
     with st.container(border=True, key='results'):
         st.header(PG_OPTIONS[selection], anchor=False)
-        if code in ('PG07', 'PG08'):
-            st.caption('Solo considera vínculos conocidos. Un vínculo desconocido no indica inactividad.')
-        if code in ('PG01', 'PG02', 'PG03', 'PG04', 'PG05', 'PG06'):
+        if code == 'PG07':
+            st.caption('Busca dispositivos vinculados sin lecturas en el lote completo. Un vínculo desconocido no indica inactividad.')
+        if code in ('PG01', 'PG02', 'PG03', 'PG04', 'PG05', 'PG06', 'PG08'):
             st.caption('Inventario administrativo sintético: no acredita sensores físicos.')
         try:
             with st.spinner('Consultando PostgreSQL…'):
@@ -348,6 +351,20 @@ def show_postgres_query(selection):
             st.error('No se pudo ejecutar la consulta. Comprueba que PostgreSQL esté en marcha.')
             return
         if rows:
+            if code == 'PG01':
+                distribution = pd.DataFrame(rows)
+                distribution['sensor_type_name'] = distribution['sensor_type_name'].fillna('Sin tipo registrado')
+                total = distribution['sensor_count'].sum()
+                distribution['share'] = distribution['sensor_count'] / total
+                chart = alt.Chart(distribution).mark_arc(innerRadius=55).encode(
+                    theta=alt.Theta('sensor_count:Q'),
+                    color=alt.Color('sensor_type_name:N', title='Tipo de dispositivo'),
+                    tooltip=[alt.Tooltip('sensor_type_name:N', title='Tipo'),
+                             alt.Tooltip('sensor_count:Q', title='Sensores'),
+                             alt.Tooltip('share:Q', title='Proporción', format='.1%')],
+                ).properties(height=245)
+                st.altair_chart(chart, width='stretch')
+                st.caption('Fuente: PostgreSQL · PG01 · distribución del inventario sintético')
             table = pd.DataFrame(rows).rename(columns={
                 'sensor_type': 'Tipo', 'sensor_type_name': 'Nombre del tipo',
                 'sensor_count': 'Sensores', 'station_id': 'Estación', 'location_id': 'ID de ubicación',
@@ -371,6 +388,8 @@ def show_postgres_query(selection):
 
 @st.cache_data(ttl=60, max_entries=32, show_spinner=False)
 def read_mongo_query(code, params):
+    if code == 'MG10' and params.get('threshold_mode'):
+        return mongo_queries.traffic_exceedances(params['start'], params['end'], params.get('zone'))
     return mongo_queries.query(code, **params)
 
 
@@ -384,15 +403,18 @@ def mongo_filters(code, daily):
         st.info('Primero genera la salida Spark para obtener la cobertura de las mediciones.')
         return None
     available = daily
+    threshold_mode = code == 'MG10' and st.radio(
+        'Modo de filtros', ('Umbral académico de tráfico', 'Filtro libre'), horizontal=True,
+    ) == 'Umbral académico de tráfico'
     if code == 'MG06':
         available = available[available['zone_id'].notna()]
-    if code == 'MG04':
+    if code == 'MG04' or threshold_mode:
         available = available[available['measurement_type'].eq('MAD-TRAFFIC:intensidad')]
     if available.empty:
         st.info('No hay mediciones compatibles con esta consulta.')
         return None
     options = measurement_options(available)
-    if code == 'MG04':
+    if code == 'MG04' or threshold_mode:
         measurement, unit = options[0]
     else:
         measurement, unit = st.selectbox('Variable', options, format_func=option_label, key=f'variable:{code}')
@@ -406,8 +428,12 @@ def mongo_filters(code, daily):
     if len(zones) and code == 'MG10':
         params['zone'] = district_select(extra, zones, f'mongo-zone:{code}')
     if code == 'MG10':
-        params['minimum'] = st.number_input(
-            f'Valor mínimo ({UNITS.get(unit, unit)})', value=0.0, key=f'mongo-min:{measurement}:{unit}')
+        if threshold_mode:
+            params['threshold_mode'] = True
+            st.caption(f'Intensidad estrictamente superior a {number(mongo_queries.TRAFFIC_THRESHOLD)} veh/h.')
+        else:
+            params['minimum'] = st.number_input(
+                f'Valor mínimo ({UNITS.get(unit, unit)})', value=0.0, key=f'mongo-min:{measurement}:{unit}')
     if len(dates) != 2:
         st.info('Selecciona la fecha final para ejecutar la consulta.')
         return None
@@ -437,10 +463,13 @@ def show_mongo_query(selection, daily):
                 'source_day': 'Fecha local', 'observed_at': 'Instante UTC', 'station_name': 'Estación',
                 'zone_id': 'Distrito', 'source_id': 'Origen de datos', 'measurement_type': 'Medición',
                 'device_type': 'Tipo de sensor', 'value': 'Valor', 'count': 'Lecturas', 'mean': 'Promedio',
-                'unit': 'Unidad',
+                'unit': 'Unidad', 'channel_id': 'Canal lógico', 'maximum': 'Máximo (veh/h)',
             }
             if code == 'MG05':
                 labels['count'] = 'Alertas demo'
+            if params.get('threshold_mode'):
+                st.write(f'{number(len(rows))} canales · {number(sum(row["count"] for row in rows))} excedencias')
+                labels.update(count='Excedencias', mean='Promedio de excedencias (veh/h)')
             records = []
             for row in rows:
                 fields = {**row.get('_id', {}), **{key: value for key, value in row.items() if key != '_id'}}
@@ -454,7 +483,7 @@ def show_mongo_query(selection, daily):
                     fields['unit'] = params['unit']
                 if 'unit' in fields:
                     fields['unit'] = UNITS.get(fields['unit'], fields['unit'])
-                for field, decimals in (('value', 2), ('mean', 2), ('count', 0)):
+                for field, decimals in (('value', 2), ('mean', 2), ('maximum', 2), ('count', 0)):
                     if field in fields:
                         fields[field] = number(fields[field], decimals)
                 records.append(fields)
@@ -545,9 +574,16 @@ def show_hadoop(selection):
             for channel, _, count in channels:
                 totals[channel] += count
             labels = hadoop_channel_labels()
-            if selection[0] == 'hadoop_channels':
-                counts = [(labels.get(channel, channel), count) for channel, count in totals.most_common(15)]
-                st.caption('Top 15 canales/sensores con más lecturas y mayor volumen de datos en HDFS. Un canal no equivale a un sensor físico.')
+            if selection[0] in ('hadoop_channels', 'hadoop_top_sensor'):
+                st.info('El lote real no identifica dispositivos físicos. Se muestran canales lógicos como alternativa.')
+                if selection == HADOOP_TOP_SENSOR:
+                    maximum = max(totals.values(), default=0)
+                    counts = [(labels.get(channel, channel), count) for channel, count in totals.items()
+                              if count == maximum]
+                else:
+                    channel = st.selectbox('Canal', [key for key, _ in totals.most_common()],
+                                           format_func=lambda key: labels.get(key, key)) if totals else None
+                    counts = [(labels.get(channel, channel), totals[channel])] if channel else []
             elif totals:
                 channel = st.selectbox('Canal', [key for key, _ in totals.most_common()],
                                        format_func=lambda key: labels.get(key, key))
@@ -651,6 +687,17 @@ def show_spark_analysis(selection):
         if kind == 'spark_map':
             show_station_map(data)
             return
+        if kind == 'spark_sensors':
+            physical = data[data['data_origin'].eq('observed')]
+            if physical.empty:
+                st.info('El lote real no vincula lecturas a dispositivos físicos. Consulta el ranking de canales como alternativa.')
+            else:
+                st.dataframe(physical.sort_values(['activity_rank', 'sensor_id'])[
+                    ['activity_rank', 'sensor_id', 'count']
+                ].rename(columns={'activity_rank': 'Puesto', 'sensor_id': 'Sensor', 'count': 'Lecturas'}),
+                             hide_index=True)
+            st.caption(origin)
+            return
         if kind == 'spark_daily_evolution':
             if data.empty:
                 st.info('No hay datos diarios disponibles en SP03_daily.')
@@ -690,10 +737,14 @@ def show_spark_analysis(selection):
             except (OSError, ValueError):
                 pass
             c1, c2, c3 = st.columns(3)
-            c1.metric('Registros procesados', number(summary.get('input_records') or (int(data['count'].sum()) if not data.empty else 0)))
+            c1.metric('Registros procesados', number(summary.get('input_records', 0)))
             c2.metric('Particiones Spark', number(summary.get('input_partitions', 0)))
-            c3.metric('Días con datos', number(pd.to_datetime(data['source_day']).nunique() if not data.empty else 0))
-            st.caption('Reporte consolidado de procesamiento distribuido en Spark.')
+            c3.metric('Indicadores disponibles', number(data['status'].eq('available').sum()))
+            st.dataframe(data[['category', 'indicator', 'city', 'value', 'unit', 'period_start', 'period_end',
+                               'status']].rename(columns={
+                'category': 'Dominio', 'indicator': 'Indicador', 'city': 'Escenario', 'value': 'Valor',
+                'unit': 'Unidad', 'period_start': 'Desde', 'period_end': 'Hasta', 'status': 'Disponibilidad',
+            }), hide_index=True)
             st.caption(origin)
             return
 
@@ -816,6 +867,9 @@ def show_measurements(daily, measurement, unit, engine, *, show_extrema=False):
             period, zone = st.container(), None
         dates = period.date_input('Periodo', (first, last), min_value=first, max_value=last,
                                   format='DD/MM/YYYY', key=f'period:{measurement}:{unit}')
+        hours = (0, 23)
+        if not show_extrema:
+            hours = st.slider('Franja horaria local', 0, 23, hours, key=f'hours:{engine}')
     if len(dates) != 2:
         st.info('Selecciona la fecha final para ver el promedio diario.')
         return
@@ -841,13 +895,22 @@ def show_measurements(daily, measurement, unit, engine, *, show_extrema=False):
             st.caption('Fuente: MongoDB · valores máximos y mínimos registrados (MG03)')
         return
     if engine == 'Spark':
+        if hours != (0, 23):
+            try:
+                hourly = read_spark_view(OUTPUT, 'hourly', (OUTPUT / 'summary.json').stat().st_mtime_ns)
+            except (OSError, ValueError):
+                st.info('Este lote no tiene una salida horaria de Spark.')
+                return
+            selected = hourly[hourly['measurement_type'].eq(measurement) & hourly['unit'].eq(unit)
+                              & hourly['local_hour'].between(*hours)].copy()
+            selected['source_day'] = pd.to_datetime(selected['source_day'])
         rows = selected[selected['source_day'].between(pd.Timestamp(start), pd.Timestamp(end))]
         if zone is not None:
             rows = rows[rows['zone_id'].eq(zone)]
     else:
         try:
             with st.spinner(f'Consultando {engine}…'):
-                rows = query_daily(engine, measurement, unit, start, end, zone)
+                rows = query_daily(engine, measurement, unit, start, end, zone, *hours)
         except (OSError, RuntimeError, PostgresError, PyMongoError):
             logging.exception('Error al consultar %s', engine)
             st.error(f'No se pudo consultar {engine}. Comprueba que el servicio esté en marcha o elige Spark.')
@@ -940,7 +1003,7 @@ def show_tech_kpis(engine, daily):
 KPI_CATALOG = {
     'Movilidad': [
         ('Lecturas de tráfico', 'Spark'),
-        ('Pasos estimados por detectores', 'Spark'),
+        ('Vehículos detectados (pasos estimados)', 'Spark'),
         ('Velocidad promedio', 'Spark'),
         ('Congestión promedio', 'Spark'),
         ('Accidentes/incidentes', 'MongoDB'),
@@ -952,7 +1015,7 @@ KPI_CATALOG = {
         ('PM2.5 promedio', 'Spark'),
         ('CO₂', 'Spark'),
         ('Humedad', 'Spark'),
-        ('Excedencias de PM2.5 (laboratorio)', 'Spark'),
+        ('Alertas ambientales (excedencias de PM2.5)', 'Spark'),
     ],
     'Energía': [
         ('Consumo total', 'Spark'),
@@ -979,12 +1042,12 @@ KPI_DAILY_AVERAGES = {
     'Humedad': ('MAD-METEO:86', 'percent'),
 }
 KPI_SPARK_INDICATORS = {
-    'Pasos estimados por detectores': ('estimated_vehicle_passages', 0, 'pasos',
+    'Vehículos detectados (pasos estimados)': ('estimated_vehicle_passages', 0, 'pasos',
         'Madrid · estimación sobre los intervalos muestreados. No cuenta vehículos únicos.'),
     'Tiempo promedio de recorrido': ('mean_travel_time', 2, 'min',
         'Chicago · viajes de taxi de la franja publicada. No representa recorridos en Madrid.'),
     'CO₂': ('mean_co2', 2, 'ppm', 'Mauna Loa · observatorio de referencia. No es una medición urbana de Madrid.'),
-    'Excedencias de PM2.5 (laboratorio)': ('environment_lab_alerts', 0, 'eventos',
+    'Alertas ambientales (excedencias de PM2.5)': ('environment_lab_alerts', 0, 'eventos',
         'Madrid · media diaria superior a 15 µg/m³, con al menos 18 horas válidas. No son alertas oficiales.'),
     'Canales observados': ('observed_channels', 0, 'canales', 'Madrid · canales de medición, no sensores físicos.'),
 }
@@ -1074,22 +1137,32 @@ def show_iot_rates(name):
         return
     by_second = name == 'Total de lecturas registradas por segundo'
     grains = {'minuto': 'minute', 'hora': 'hour', 'día': 'day'}
-    grain = 'día' if by_second else st.selectbox('Ventana UTC', ('día', 'hora', 'minuto'))
-    frame = frame[frame['granularity'].eq(grains[grain]) & frame['data_origin'].eq('observed')]
-    frame = frame.assign(source_day=pd.to_datetime(frame['bucket_start_utc']))
+    grain = 'segundo' if by_second else st.selectbox('Ventana UTC', ('día', 'hora', 'minuto'))
+    frame = frame[frame['granularity'].eq('second' if by_second else grains[grain])
+                  & frame['data_origin'].eq('observed')]
+    if frame.empty:
+        st.info('No hay lecturas publicadas con esa granularidad.')
+        return
+    utc = pd.to_datetime(frame['bucket_start_utc'], utc=True).dt.tz_localize(None)
+    frame = frame.assign(bucket_start_utc=utc, source_day=utc)
     filters = render_contextual_filters(frame, prefix='iot_rate', show_dates=True, show_zone=True,
                                         allowed_zones=frame['zone_id'].unique())
     frame = apply_daily_filters(frame, filters)
-    windows = frame.groupby('bucket_start_utc', as_index=False).agg(count=('count', 'sum'),
-                                                                   seconds=('bucket_seconds', 'first'))
+    windows = frame.groupby('bucket_start_utc', as_index=False)['count'].sum()
     if windows.empty:
         st.info('No hay lecturas para esos filtros.')
         return
-    denominator = windows['seconds'].sum() if by_second else len(windows)
-    rate = number(windows['count'].sum() / denominator, 4 if by_second else 2)
-    unit = 's' if by_second else grain
-    st.metric(name, f'{rate} lecturas/{unit}')
-    st.caption(f'Fuente: Spark · {number(len(windows))} ventanas UTC con datos. Tasa histórica; no mide la velocidad de ingestión.')
+    st.metric('Lecturas en el período', number(windows['count'].sum()))
+    day = st.date_input('Día para explorar ventanas UTC', windows['bucket_start_utc'].min().date(),
+                        min_value=windows['bucket_start_utc'].min().date(),
+                        max_value=windows['bucket_start_utc'].max().date(), key=f'iot-day:{grain}')
+    detail = windows[windows['bucket_start_utc'].dt.date.eq(day)]
+    if not detail.empty:
+        st.dataframe(detail.rename(columns={'bucket_start_utc': 'Inicio (UTC)', 'count': 'Lecturas'}),
+                     hide_index=True)
+    else:
+        st.info('No hay ventanas con lecturas ese día.')
+    st.caption(f'Fuente: Spark · {number(len(windows))} ventanas por {grain} con datos. Histórico de observación.')
 
 
 def show_mobility_average(name):
@@ -1117,7 +1190,7 @@ def show_mobility_average(name):
     if name == 'Velocidad promedio':
         st.caption('Velocidad media solo en puntos M-30. Muestra de tráfico de enero 2025.')
     else:
-        st.caption('Congestión media según la carga (0–100). Muestra de tráfico de enero 2025.')
+        st.caption('Congestión media según la carga (0–100) en puntos urbanos URB. Muestra de enero de 2025.')
     st.caption(f'Fuente: Spark · {product}')
 
 
@@ -1370,8 +1443,6 @@ def main():
         st.html('<p class="city">Madrid, España</p>')
         st.title('SmartCity Analytics', anchor=False)
         st.caption('Explora las lecturas de aire, tráfico y los accidentes registrados')
-
-    
     daily, sample = load_measurements()
     measurements = measurement_options(daily) if not daily.empty else []
     order = {measurement: i for i, measurement in enumerate(MEASUREMENTS)}
@@ -1404,13 +1475,11 @@ def main():
         codes = {ACCIDENTS: 'MG08', MONGO_EXTREMA: 'MG03'}
         options = [*sorted(queries, key=lambda option: codes.get(option, option[0])), *measurements]
     elif engine == 'PostgreSQL':
-            options = [*PG_OPTIONS, *measurements]
+        options = [*PG_OPTIONS, *measurements]
     elif engine == 'Spark':
-            options = [*measurements, *SPARK_VIEWS]
+        options = [*measurements, *SPARK_VIEWS]
     elif engine == 'Hadoop':
-            options = [HADOOP_COUNTS, *HADOOP_ACTIVITY]
-
-
+        options = [HADOOP_COUNTS, *HADOOP_ACTIVITY]
 
     prev_engine = st.session_state.get('_last_engine')
     if prev_engine != engine or st.session_state.get('measurement') not in options:
@@ -1418,7 +1487,7 @@ def main():
         if measurements and engine != 'Hadoop':
             st.session_state['measurement'] = measurements[0]
         else:
-            st.session_state['measurement'] = options[0] if options else None    
+            st.session_state['measurement'] = options[0] if options else None
     
     label = 'Consulta' if engine == 'Hadoop' else 'Consulta o medición'
     selection = measure.selectbox(
@@ -1428,7 +1497,6 @@ def main():
         key='measurement',
         disabled=not options,
     )
-        
 
     if selection == ACCIDENTS:
         show_accidents()
@@ -1450,6 +1518,8 @@ def main():
     else:
         if sample:
             st.info('Estás viendo una muestra del conjunto de datos')
-        show_measurements(daily, *selection, engine)        
+        show_measurements(daily, *selection, engine)
+
+
 if __name__ == '__main__':
     main()

@@ -28,6 +28,26 @@ def test_spark_evolution_reads_string_dates(tmp_path, monkeypatch):
     assert len(app.get('arrow_vega_lite_chart')) == 1
 
 
+def test_spark_hour_filter_reads_hourly_parquet(tmp_path, monkeypatch):
+    monkeypatch.setenv('SMARTCITY_SPARK_OUTPUT', str(tmp_path))
+    (tmp_path / 'summary.json').write_text(json.dumps({'status': 'PASS'}))
+    common = {'source_day': ['2025-01-01', '2025-01-01'], 'measurement_type': ['MAD-AIR:8'] * 2,
+              'unit': ['ug/m3'] * 2, 'zone_id': pa.array([None, None], type=pa.string())}
+    pq.write_table(pa.table(dict(common, count=[2, 1], total_value=[40.0, 30.0])), tmp_path / 'SP03_daily')
+    pq.write_table(pa.table(dict(common, count=[2, 1], total_value=[40.0, 30.0], local_hour=[8, 9])),
+                   tmp_path / 'hourly')
+
+    app = AppTest.from_file('final/dashboard.py', default_timeout=APP_TIMEOUT).run()
+    assert app.metric[0].value == '3'
+    app.slider(key='hours:Spark').set_value((9, 9)).run()
+    assert not app.exception
+    assert app.metric[0].value == '1'
+    assert app.metric[1].value == '30,00'
+    app.slider(key='hours:Spark').set_value((12, 12)).run()
+    assert not app.exception
+    assert any('No hay lecturas' in message.value for message in app.info)
+
+
 def test_hadoop_temperature_uses_observed_hdfs_aggregate(tmp_path, monkeypatch):
     monkeypatch.setenv('SMARTCITY_SPARK_OUTPUT', str(tmp_path))
     report = tmp_path / 'analytics.json'

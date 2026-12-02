@@ -136,6 +136,13 @@ def verify_products(generation, output, hadoop_report=None, hadoop_tsv=None, *, 
     for name in ('spark_indicators.py', 'spark_energy.py', 'supplement.py'):
         if summary['module_sha256'][name] != hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest():
             raise ValueError('Spark module changed since execution: ' + name)
+    for name, product in summary['products'].items():
+        fragments = pq.ParquetDataset(output / name).fragments
+        if not fragments:
+            raise ValueError('No published Parquet files: ' + name)
+        count = sum(fragment.metadata.num_rows for fragment in fragments)
+        if count != product['rows']:
+            raise ValueError('Spark Parquet count mismatch: ' + name)
     if (hadoop_report is None) != (hadoop_tsv is None):
         raise ValueError('Supply both the Hadoop analytics report and its part output')
     if verify_hadoop_hdfs and hadoop_report is None:
@@ -143,8 +150,9 @@ def verify_products(generation, output, hadoop_report=None, hadoop_tsv=None, *, 
     if hadoop_report is not None:
         report = json.loads(hadoop_report.read_text())
         if (report.get('status') != 'EXECUTED' or report.get('format') != 'smartcity-hadoop-analytics-v1'
-                or report.get('input_sha256') != manifest['output_hashes']['observations.jsonl']):
-            raise ValueError('Hadoop used a different generation')
+                or report.get('input_sha256') != manifest['output_hashes']['observations.jsonl']
+                or report.get('batch_code_sha256') != hashlib.sha256(Path(__file__).with_name('batch.py').read_bytes()).hexdigest()):
+            raise ValueError('Hadoop used a different generation or code version')
         if verify_hadoop_hdfs:
             from final.manage import hdfs_sha256, sha256_file
 
@@ -158,6 +166,7 @@ def verify_products(generation, output, hadoop_report=None, hadoop_tsv=None, *, 
     temp = pq.read_table(output / 'environment_daily', columns=['count', 'total_value', 'mean', 'unit'],
                          filters=[('measurement_type', '=', 'MAD-METEO:83')]).to_pylist()
     result = {'run_status': summary['status'], 'input_records': summary['input_records'],
+              'parquet_products_counted': len(summary['products']),
               'temperature': temperature_reference(manifest['reference_by_measurement'], temp, hadoop_tsv),
               'hadoop_tsv_integrity': ('hdfs_bytes_verified' if verify_hadoop_hdfs else
                                        'external_not_verified' if hadoop_tsv is not None else 'not_requested')}

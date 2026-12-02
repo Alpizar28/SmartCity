@@ -1,5 +1,22 @@
 # Comparación de los cuatro motores
 
+## Matriz de decisión
+
+| Dimensión | PostgreSQL | MongoDB | Hadoop (HDFS + Streaming) | Spark |
+| --- | --- | --- | --- | --- |
+| Datos estructurados | Tablas tipadas, restricciones e índices | Documentos con validador BSON; admite estructura regular | Archivos CSV/JSON; el trabajo interpreta el esquema | DataFrames con esquema explícito y salida Parquet |
+| Datos semiestructurados | JSONB en atributos de procedencia; no sustituye las relaciones | Diseño documental para lecturas, incidentes y atributos variables | Conserva archivos; no valida los campos de sus filas | Lee y transforma estructuras anidadas con un esquema |
+| Relaciones complejas | Llaves, joins y transacciones | Referencias y `$lookup`; no garantiza llaves foráneas | Requieren trabajos adicionales | Joins distribuidos con coste de shuffle; no garantiza llaves foráneas |
+| Grandes volúmenes | Particionar e indexar el subconjunto de consulta habitual | Replicación aumenta el espacio consumido; el laboratorio no particiona | Bloques y réplicas entre DataNodes; optimizado para archivos grandes | Paraleliza el análisis; memoria, disco y movimiento de datos limitan la escala |
+| SQL | SQL transaccional y analítico | Aggregation Framework | No hay capa SQL en este laboratorio | Spark SQL y API DataFrame |
+| Distribución | Una instancia en el laboratorio | Replica set con dos miembros de datos y árbitro | HDFS con dos DataNodes; MapReduce local | Dos workers configurados para el lote del laboratorio |
+| Analítica | Consultas interactivas y agregados materializados | Filtrado y agregación sobre documentos | Conteos, ranking y estadísticas batch de bajo nivel | Transformaciones, correlaciones, ventanas y estimaciones |
+| Integridad | PK, FK, CHECK, UNIQUE y triggers | Validadores, índices únicos y consistencia de escritura | Integridad de archivos y réplicas; reglas de negocio en el ETL | Valida entradas y coteja resultados; no es el almacén transaccional |
+
+## Evidencia histórica de laboratorio
+
+Las dos tablas siguientes documentan las corridas anteriores conservadas por el equipo. Los tiempos y la topología observada no corresponden a una medida nueva de la auditoría.
+
 **Pregunta:** ¿cuántas observaciones hay por fuente, tipo de medición y unidad? Se usó el lote central sellado de Madrid: **3.128.152 observaciones, 14 grupos**. Se preservó la unidad de cada grupo. Los cuatro resultados se cotejaron clave por clave con el manifiesto.
 
 | Motor | Cómo obtiene el conteo | Para qué elegirlo y qué cuesta |
