@@ -1,5 +1,33 @@
 # Comparación de los cuatro motores
 
+## Matriz de decisión
+
+| Dimensión | PostgreSQL | MongoDB | Hadoop (HDFS + Streaming) | Spark |
+| --- | --- | --- | --- | --- |
+| Datos estructurados | Tablas tipadas, restricciones e índices | Documentos con validador BSON; admite estructura regular | Archivos CSV/JSON; el trabajo interpreta el esquema | DataFrames con esquema explícito y salida Parquet |
+| Datos semiestructurados | JSONB en atributos de procedencia; no sustituye las relaciones | Diseño documental para lecturas, incidentes y atributos variables | Conserva archivos; no valida los campos de sus filas | Lee y transforma estructuras anidadas con un esquema |
+| Relaciones complejas | Llaves, joins y transacciones | Referencias y `$lookup`; no garantiza llaves foráneas | Requieren trabajos adicionales | Joins distribuidos con coste de shuffle; no garantiza llaves foráneas |
+| Grandes volúmenes | Particionar e indexar el subconjunto de consulta habitual | Replicación aumenta el espacio consumido; el laboratorio no particiona | Bloques y réplicas entre DataNodes; optimizado para archivos grandes | Paraleliza el análisis; memoria, disco y movimiento de datos limitan la escala |
+| SQL | SQL transaccional y analítico | Aggregation Framework | No hay capa SQL en este laboratorio | Spark SQL y API DataFrame |
+| Distribución | Una instancia en el laboratorio | Replica set con dos miembros de datos y árbitro | HDFS con dos DataNodes; MapReduce local | Dos workers configurados para el lote del laboratorio |
+| Analítica | Consultas interactivas y agregados materializados | Filtrado y agregación sobre documentos | Conteos, ranking y estadísticas batch de bajo nivel | Transformaciones, correlaciones, ventanas y estimaciones |
+| Integridad | PK, FK, CHECK, UNIQUE y triggers | Validadores, índices únicos y consistencia de escritura | Integridad de archivos y réplicas; reglas de negocio en el ETL | Valida entradas y coteja resultados; no es el almacén transaccional |
+
+## Cotejo de auditoría con 66.000 observaciones
+
+La misma selección determinista de 66.000 filas de aire del inicio del JSONL, sin índices de agrupación, produjo las mismas claves y conteos en los cuatro motores y en Python. PostgreSQL 16.15 consultó una tabla temporal de tres campos; MongoDB 7.0.16, una colección aislada de tres campos; Hadoop 3.4.1, el JSONL en HDFS; Spark 3.5.6, el mismo JSONL en archivo local con proyección de las tres columnas y `local[1]`. El host tenía 8 CPU lógicas y 15 GiB de RAM. Los tiempos incluyen consulta y recuperación ya iniciados los servicios; no incluyen transferencia o carga. Se hicieron tres lecturas consecutivas en PostgreSQL, MongoDB y Spark y una corrida Hadoop. Había carga concurrente, las cachés no se vaciaron y Hadoop/Spark leyeron JSONL más ancho: los tiempos acreditan la operación realizada, no un ranking controlado de latencia.
+
+| Motor | Lecturas, segundos | Mediana |
+| --- | --- | ---: |
+| PostgreSQL | 0,196; 0,202; 0,132 | 0,196 |
+| MongoDB | 1,189; 0,428; 0,426 | 0,428 |
+| Spark | 52,085; 7,609; 7,235 | 7,609 |
+| Hadoop | Una corrida cotejada; no se comparó la latencia | — |
+
+## Evidencia histórica de laboratorio
+
+Las dos tablas siguientes documentan las corridas anteriores conservadas por el equipo. Los tiempos y la topología observada no corresponden a una medida nueva de la auditoría.
+
 **Pregunta:** ¿cuántas observaciones hay por fuente, tipo de medición y unidad? Se usó el lote central sellado de Madrid: **3.128.152 observaciones, 14 grupos**. Se preservó la unidad de cada grupo. Los cuatro resultados se cotejaron clave por clave con el manifiesto.
 
 | Motor | Cómo obtiene el conteo | Para qué elegirlo y qué cuesta |

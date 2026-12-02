@@ -18,6 +18,8 @@ def normalized(rows):
     result = {}
     for row in rows:
         key = (str(row['source_day']), row['zone_id'], row['unit'])
+        if key in result:
+            raise ValueError('Repeated result group: ' + str(key))
         result[key] = {name: row[name] for name in ('count', 'total_value', 'min', 'max', 'demo_events')}
     return result
 
@@ -48,25 +50,37 @@ def verify(generation, output, batch_report):
     if hashlib.sha256((generation / 'manifest.json').read_bytes()).hexdigest() != summary['input_manifest_sha256']:
         raise ValueError('Manifest changed since Spark execution')
     with primary() as connection:
-        mongo_count = connection.smartcity_final.observations.count_documents({})
-        if mongo_count != manifest['count']:
-            raise ValueError('Mongo generation count mismatch')
+        db = connection.smartcity_final
+        input_hash = manifest['output_hashes']['observations.jsonl']
+        mongo_count = db.observations.count_documents({})
+        if mongo_count != manifest['count'] or not db.runs.find_one({
+            '_id': input_hash, 'count': mongo_count, 'status': {'$ne': 'LOADING'}
+        }):
+            raise ValueError('Mongo generation hash or count mismatch')
         status = connection.admin.command('replSetGetStatus')
         roles = [row['stateStr'] for row in status['members']]
         if sorted(roles) != ['ARBITER', 'PRIMARY', 'SECONDARY']:
             raise ValueError('Expected primary, secondary and arbiter')
     batch = json.loads(batch_report.read_text())
+    if (batch.get('status') != 'EXECUTED' or batch.get('input_sha256') != input_hash
+            or batch.get('batch_code_sha256') != hashlib.sha256(Path(__file__).with_name('batch.py').read_bytes()).hexdigest()):
+        raise ValueError('MapReduce report belongs to another generation or code version')
     batch_counts = {}
     for line in batch['counts'].splitlines():
         key, value = line.split('\t')
-        _, typ, _ = key.split('|')
-        batch_counts[typ] = int(value)
-    if batch_counts != {name: row['count'] for name, row in manifest['reference_by_measurement'].items()}:
+        if key in batch_counts:
+            raise ValueError('Repeated MapReduce count key: ' + key)
+        batch_counts[key] = int(value)
+    expected_counts = {f'{name.split(":", 1)[0]}|{name}|{row["unit"]}': row['count']
+                       for name, row in manifest['reference_by_measurement'].items()}
+    if batch_counts != expected_counts:
         raise ValueError('MapReduce independent counts mismatch')
     benchmarks = []
     for measurement in ('MAD-AIR:8', 'MAD-TRAFFIC:intensidad'):
         start, end = date(2025, 1, 1), date(2025, 1, 31)
         expected = normalized(spark_materialized(output, measurement, start, end))
+        if not expected:
+            raise ValueError('Reference interval is empty for ' + measurement)
         for engine, function in (('PostgreSQL', postgres_query), ('MongoDB', mongo_query)):
             timings = []
             for _ in range(3):

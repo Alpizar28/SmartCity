@@ -20,7 +20,8 @@ export COMPOSE_PROJECT_NAME=smartcity-entrega-lab
 mkdir -p data/releases data/reportes-local
 ZIP="${ZIP:-data/releases/SmartCity_DATASET_COMPLETO_PRIVADO.zip}"
 V2=research/datasets/private_results/expanded-v2-2025-01
-# Colocá el paquete autorizado en "$ZIP" y verificá su SHA-256 antes de extraer.
+# Colocá el paquete autorizado en "$ZIP" y cotejá el SHA-256 publicado.
+unzip -tq "$ZIP"
 unzip -n "$ZIP" "$V2/*"
 
 # Espera HDFS, los dos DataNodes, los dos workers Spark, PostgreSQL y el primario de MongoDB.
@@ -28,6 +29,7 @@ python -m final.manage up
 python -m final.manage status
 python -m final.prepare --archive "$ZIP" --v2 "$V2" --include-meteo --output data/final
 python -m final.manage upload --report data/reportes-local/upload.json
+python -m final.manage upload-csv --report data/reportes-local/hdfs-csv.json
 python -m final.manage demo-hdfs --report data/reportes-local/hdfs-demo.json
 python -m final.manage batch --report data/reportes-local/batch.json
 python -m final.manage batch-activity --report data/reportes-local/batch-activity.json
@@ -50,7 +52,7 @@ PY
 python -m final.verify_spark --generation data/final --spark-output data/spark-cluster \
   --hadoop-report data/reportes-local/batch-analytics.json \
   --hadoop-tsv data/reportes-local/batch-analytics.tsv --verify-hadoop-hdfs
-streamlit run final/dashboard.py
+streamlit run final/dashboard.py --server.address 127.0.0.1
 ```
 
 ## Reusar y detener el laboratorio
@@ -62,6 +64,15 @@ ya creado. Los valores por defecto, todos publicados en `127.0.0.1`, son:
 `SMARTCITY_SPARK_UI_PORT=18080`. Si alguno está ocupado, exportá otros
 valores **antes** de arrancar y usá el mismo entorno para los clientes Python y el panel.
 No reutilicés el nombre o el puerto de otra instalación.
+
+Ejemplo sin secretos para reutilizar un conjunto alterno de puertos (la
+contraseña y la llave local se generan al ejecutar `up`):
+
+```bash
+export COMPOSE_PROJECT_NAME=smartcity-entrega-lab
+export SMARTCITY_POSTGRES_PORT=55456 SMARTCITY_MONGO1_PORT=57127 SMARTCITY_MONGO2_PORT=57128
+export SMARTCITY_HDFS_UI_PORT=19880 SMARTCITY_SPARK_UI_PORT=18090
+```
 
 `up` puede repetirse sobre el mismo proyecto; `ready` verifica un laboratorio ya
 arrancado y completa la inicialización de MongoDB si falta. Para equipos lentos,
@@ -77,8 +88,38 @@ Los comandos de cálculo no sobrescriben generaciones, informes ni un histórico
 HDFS preexistente. Para ejecutar otro lote completo, usá **otra copia de trabajo
 y otro proyecto Compose**, con puertos libres. Para detener solo el laboratorio
 de esta sesión, `python -m final.manage stop` conserva sus contenedores y volúmenes.
+Si se interrumpe `final.mongo load` después de registrar el lote, repetí el comando
+con el mismo `observations.jsonl` y una ruta de informe nueva. MongoDB coteja
+el identificador y el hash de cada documento y agrega solo las lecturas pendientes.
+Un lote distinto o registros parciales sin manifiesto requieren un entorno nuevo.
 Hadoop Streaming usa MapReduce **local** y lee HDFS replicado; Spark sí utiliza
 los dos workers del laboratorio. Ambos nodos de HDFS y los dos workers comparten host.
+Los verificadores requieren informes de Hadoop nuevos con el hash del JSONL y del
+mapper/reducer de la misma corrida. Los informes históricos sin esos campos no
+permiten acreditar que se verificó la misma generación.
 
 Los escenarios de energía, geografía, CO₂ y recorridos se preparan por separado.
 Ver [fuentes y ejecución](fuentes-complementarias.md).
+
+## Esquema y demostraciones del Sprint 1
+
+`python -m final.postgres_normalized` carga el v2 sellado en `smartcity_normalized`.
+Con el laboratorio arriba, `docker compose exec` debe usar el mismo proyecto y
+archivo Compose. Para ejecutar el SQL de integridad desde la raíz sin copiarlo al
+contenedor y sin conservar las filas de prueba:
+
+```bash
+python - <<'PY'
+from pathlib import Path
+from final.manage import compose
+
+print(compose('exec', '-T', 'postgres', 'psql', '-U', 'smartcity', '-d',
+              'smartcity_normalized', '-v', 'ON_ERROR_STOP=1',
+              input_text=Path('tests/integration/postgres_3nf.sql').read_text()).stdout)
+PY
+```
+
+En el panel, PostgreSQL expone PG01–PG10 y MongoDB expone MG01–MG10. Para CRUD
+de MongoDB usá los [ejemplos aislados](referencia-tecnica.md#consultas-y-evidencia)
+en una base local del laboratorio. `scripts/validar_v2.py` pertenecía al flujo
+histórico; la guía actual usa `final.verify` y `final.verify_spark`.

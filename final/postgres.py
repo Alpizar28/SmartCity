@@ -37,6 +37,7 @@ def materialize(output):
     fingerprint = hashlib.sha256((output / 'summary.json').read_bytes()).hexdigest()
     started = time.perf_counter()
     with connection() as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext('smartcity-analytics'))")
         conn.execute('CREATE SCHEMA IF NOT EXISTS analytics')
         conn.execute('CREATE TABLE IF NOT EXISTS analytics.runs (fingerprint text PRIMARY KEY, input_records bigint NOT NULL)')
         old = conn.execute('SELECT fingerprint FROM analytics.runs').fetchall()

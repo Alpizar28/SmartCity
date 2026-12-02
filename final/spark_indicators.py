@@ -111,7 +111,7 @@ def iot_activity(df):
     time = F.to_timestamp('observed_at')
     buckets = F.array(*(F.struct(F.lit(grain).alias('granularity'), F.date_trunc(grain, time).alias('bucket_start_utc'),
                                 F.lit(seconds).alias('bucket_seconds'))
-                        for grain, seconds in [('minute', 60), ('hour', 3600), ('day', 86400)]))
+                        for grain, seconds in [('second', 1), ('minute', 60), ('hour', 3600), ('day', 86400)]))
     windows = (df.select(*keys, F.explode(buckets).alias('bucket')).select(*keys, 'bucket.*')
                .filter(F.col('bucket_start_utc').isNotNull()).groupBy(*keys, 'granularity', 'bucket_start_utc', 'bucket_seconds')
                .count().withColumn('historical_readings_per_second', F.col('count') / F.col('bucket_seconds')))
@@ -121,10 +121,12 @@ def iot_activity(df):
         'sensor_id', 'data_origin').agg(F.count('*').alias('count'), F.min('observed_at').alias('first_observed_at'),
                                      F.max('observed_at').alias('last_observed_at'))
     sensors = sensors.withColumn('activity_rank', F.dense_rank().over(Window.partitionBy('data_origin').orderBy(F.desc('count'))))
-    inventory = df.groupBy(*keys, 'source_day').agg(
+    # Reduce a una fila por identidad/día antes de calcular varios distintos.
+    channel_days = df.groupBy(*keys, 'source_day', 'channel_id', 'station_id', 'sensor_id').count()
+    inventory = channel_days.groupBy(*keys, 'source_day').agg(
         F.countDistinct('channel_id').alias('channels'), F.countDistinct('station_id').alias('stations'),
         F.countDistinct(F.when(F.trim('sensor_id') != '', F.col('sensor_id'))).alias('linked_sensors'),
-        F.count('*').alias('count'))
+        F.sum('count').alias('count'))
     return {'iot_windows_utc': windows, 'iot_channel_activity': channels, 'iot_daily_inventory': inventory,
             'SP01_sensors': sensors}
 

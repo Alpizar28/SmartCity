@@ -6,6 +6,7 @@ from bson.json_util import loads
 from pymongo import UpdateOne
 from pymongo.write_concern import WriteConcern
 
+from final.batch import TRAFFIC_THRESHOLD
 from final.mongo import primary
 
 FIXTURES = Path(__file__).with_name('reference') / 'mongodb-demo-sintetica.json'
@@ -19,7 +20,7 @@ TITLES = {
     'MG06': 'Promedio por distrito',
     'MG07': 'Promedio por tipo de sensor (demo)',
     'MG09': 'Lecturas por fuente y medición',
-    'MG10': 'Lecturas con filtros combinados',
+    'MG10': 'Filtros combinados y canales sobre el umbral',
 }
 NOTES = {
     'MG01': 'Lecturas sintéticas del laboratorio académico, separadas de las lecturas municipales.',
@@ -29,15 +30,32 @@ NOTES = {
     'MG06': 'Promedios por distrito para una sola medición y unidad. Excluye lecturas sin distrito.',
     'MG07': 'Dispositivos y lecturas sintéticos del laboratorio académico. No representan sensores físicos de Madrid.',
     'MG09': 'La agregación cuenta observaciones de la carga completa por fuente, tipo de medición y unidad.',
-    'MG10': 'Se muestran hasta 100 lecturas, ordenadas por valor, que cumplen todos los filtros.',
+    'MG10': 'El umbral académico agrupa todos los canales que lo superan. El filtro libre muestra hasta 100 lecturas.',
 }
+
+
+def traffic_exceedances(start=None, end=None, zone=None):
+    match = {'source_id': 'MAD-TRAFFIC', 'measurement_type': 'MAD-TRAFFIC:intensidad',
+             'unit': 'veh/h', 'data_origin': 'observed', 'value': {'$gt': TRAFFIC_THRESHOLD}}
+    if start is not None and end is not None:
+        match['source_day'] = {'$gte': start.isoformat(), '$lte': end.isoformat()}
+    if zone is not None:
+        match['zone_id'] = zone
+    with primary() as connection:
+        return list(connection.smartcity_final.observations.aggregate([
+            {'$match': match},
+            {'$group': {'_id': {'channel_id': '$channel_id'}, 'count': {'$sum': 1},
+                        'station_name': {'$min': '$station_name'}, 'maximum': {'$max': '$value'},
+                        'mean': {'$avg': '$value'}}},
+            {'$sort': {'count': -1, '_id.channel_id': 1}},
+        ], maxTimeMS=15000))
 
 
 def load_demos():
     fixtures = loads(FIXTURES.read_text(encoding='utf-8'))
     with primary() as connection:
         db = connection.get_database('smartcity_final', write_concern=WriteConcern('majority', wtimeout=60000))
-        if not db.runs.find_one():
+        if not db.runs.find_one({'status': {'$ne': 'LOADING'}}):
             raise ValueError('Carga primero las observaciones del laboratorio final')
         academic = connection.get_database('smartcity_final_academic', write_concern=db.write_concern)
         for name in ACADEMIC_COLLECTIONS:

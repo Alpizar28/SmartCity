@@ -267,6 +267,9 @@ class SparkEngineTests(unittest.TestCase):
         for row in iot['iot_windows_utc'].collect():
             self.assertEqual(row['count'], 4)
             self.assertAlmostEqual(row.historical_readings_per_second, 4 / row.bucket_seconds)
+        inventory = iot['iot_daily_inventory'].first()
+        self.assertEqual((inventory['count'], inventory.channels, inventory.stations, inventory.linked_sensors),
+                         (4, 1, 3, 1))
         legacy = self.job.products(df)
         self.assertEqual(set(legacy), {
             'SP01_channels', 'SP02_events', 'SP03_daily', 'SP04_correlation', 'SP05_zones',

@@ -1,6 +1,7 @@
 """Carga y consultas PG01–PG10 en una base separada del laboratorio local."""
 import argparse
 from functools import lru_cache
+from itertools import islice
 import json
 from pathlib import Path
 import re
@@ -127,18 +128,19 @@ def load(v2):
             raise ValueError('Unexpected normalized DDL transaction')
         conn.execute(ddl)
         conn.execute(catalogs_sql(catalogs, admin))
-        conn.execute('CREATE TEMP TABLE normalized_input(doc jsonb) ON COMMIT DROP')
-        with (v2 / 'accepted.extjsonl').open('rb') as rows, conn.cursor() as cursor:
-            with cursor.copy(r"COPY normalized_input FROM STDIN (FORMAT csv, DELIMITER E'\x02', QUOTE E'\x01')") as stream:
-                for block in iter(lambda: rows.read(1024 * 1024), b''):
-                    stream.write(block)
-        inserted = conn.execute("""
+        # Convierte páginas dentro de la misma transacción sin guardar otra copia del JSONL.
+        statement = """
             INSERT INTO smartcity.observations
             SELECT (jsonb_populate_record(NULL::smartcity.observations, doc ||
                 jsonb_build_object('observed_at', doc->'observed_at'->>'$date',
                                    'raw_locator', (doc->'raw_reference')-'sha256'))).*
-            FROM normalized_input
-        """).rowcount
+            FROM jsonb_array_elements(%s::jsonb) AS records(doc)
+        """
+        inserted = 0
+        with (v2 / 'accepted.extjsonl').open(encoding='utf-8') as rows:
+            while page := list(islice(rows, 2000)):
+                payload = '[' + ','.join(line.rstrip('\n') for line in page) + ']'
+                inserted += conn.execute(statement, (payload,)).rowcount
         if inserted != manifest['accepted']:
             raise ValueError('Normalized load count differs from the manifest')
         conn.execute('ANALYZE smartcity.observations')
