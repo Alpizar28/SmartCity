@@ -338,8 +338,10 @@ def show_postgres_query(selection):
         st.header(PG_OPTIONS[selection], anchor=False)
         if code == 'PG07':
             st.caption('Busca dispositivos vinculados sin lecturas en el lote completo. Un vínculo desconocido no indica inactividad.')
-        if code in ('PG01', 'PG02', 'PG03', 'PG04', 'PG05', 'PG06', 'PG08'):
+        if code in ('PG01', 'PG02', 'PG03', 'PG04', 'PG05', 'PG06'):
             st.caption('Inventario administrativo sintético: no acredita sensores físicos.')
+        if code == 'PG08':
+            st.caption('Ranking del inventario administrativo sintético. El puesto cuenta sensores de la semilla, no lecturas observadas.')
         try:
             with st.spinner('Consultando PostgreSQL…'):
                 rows = postgres_normalized_query(code)
@@ -371,6 +373,7 @@ def show_postgres_query(selection):
                 'location_name': 'Ubicación', 'administrative_status': 'Estado',
                 'organization_id': 'Organismo', 'name': 'Nombre', 'installation_year': 'Año',
                 'sensor_id': 'Sensor', 'zone_id': 'Distrito', 'zone_rank': 'Puesto',
+                'alcance': 'Alcance',
                 'channel_id': 'Canal', 'readings': 'Lecturas', 'first_observed_at': 'Primera lectura (UTC)',
                 'last_observed_at': 'Última lectura (UTC)', 'channel_count': 'Canales',
             })
@@ -659,7 +662,7 @@ def show_station_map(data):
                  alt.Tooltip('count:Q', title='Lecturas')],
     ).project(type='mercator').properties(height=330)
     st.altair_chart(map_chart, width='stretch')
-    st.caption('Mapa de puntos en coordenadas WGS84, sin mapa base.')
+    st.caption('Mapa de puntos en coordenadas WGS84, sin mapa base. El repositorio solo trae nombres de distrito, no sus polígonos.')
     st.dataframe(stations.rename(columns={
         'district': 'Distrito', 'station_name': 'Estación', 'count': 'Lecturas',
     })[['Estación', 'Distrito', 'Lecturas']], hide_index=True)
@@ -1142,8 +1145,6 @@ def compute_kpi_value(domain, kpi_name, source_engine, daily):
         except (OSError, RuntimeError, PyMongoError):
             return 'No disponible'
 
-   
-
     if domain == 'Movilidad' and kpi_name == 'Alertas de tráfico (demo)':
         try:
             rows = mongo_queries.query('MG05')
@@ -1152,7 +1153,6 @@ def compute_kpi_value(domain, kpi_name, source_engine, daily):
             return 'Demo no cargada'
         except (OSError, RuntimeError, PyMongoError):
             return 'No disponible'
-
 
     if kpi_name in KPI_DAILY_AVERAGES:
         _, unit = KPI_DAILY_AVERAGES[kpi_name]

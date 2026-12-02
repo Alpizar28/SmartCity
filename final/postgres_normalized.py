@@ -25,7 +25,7 @@ TITLES = {
     'PG05': 'Ubicaciones con más sensores',
     'PG06': 'Sensores instalados por año',
     'PG07': 'Sensores sin actividad registrada',
-    'PG08': 'Ranking de zonas monitoreadas',
+    'PG08': 'Ranking de zonas monitoreadas (inventario sintético)',
     'PG09': 'Actividad por canal (vista SQL)',
     'PG10': 'Canales por estación (función SQL)',
 }

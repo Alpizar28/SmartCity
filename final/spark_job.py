@@ -37,6 +37,25 @@ def schema():
     return T.StructType(fields)
 
 
+# SP02 por Spark SQL: eventos de la regla demo que sí traen distrito.
+EVENTOS_SQL = """
+SELECT zone_id, COUNT(*) AS count
+FROM smartcity_observations
+WHERE demo_event = true AND zone_id IS NOT NULL
+GROUP BY zone_id
+"""
+
+
+def eventos_por_zona(df):
+    df.createOrReplaceTempView('smartcity_observations')
+    return df.sparkSession.sql(EVENTOS_SQL)
+
+
+def consulta_movilidad(spark, df):
+    df.createOrReplaceTempView('smartcity_observations')
+    return spark.sql(indicators.MOBILITY_SQL)
+
+
 # SP01–SP12 y la serie horaria.
 def products(df):
     keys = ['source_id', 'measurement_type', 'unit']
@@ -49,7 +68,7 @@ def products(df):
     categories = df.groupBy(*keys).agg(F.count('*').alias('count'), F.sum('value').alias('total_value'),
         F.avg('value').alias('mean'), F.min('value').alias('min'), F.max('value').alias('max'))
     channels = df.groupBy('source_id', 'channel_id', 'station_name', 'measurement_type', 'unit').count()
-    events = df.filter(F.col('demo_event') & F.col('zone_id').isNotNull()).groupBy('zone_id').count()
+    events = eventos_por_zona(df)
     zones = df.filter(F.col('zone_id').isNotNull()).groupBy('zone_id', *keys).count()
     trend_window = Window.partitionBy(*keys, 'zone_id').orderBy(
         F.unix_timestamp('source_day', 'yyyy-MM-dd')).rangeBetween(-6 * 86400, 0)
@@ -167,7 +186,7 @@ def run(input_path, manifest_path, output, master=None, min_records=1_000_000, e
         frames = products(df)
         env = indicators.environment(df)
         days = indicators.pm25_days(env)
-        frames.update(mobility_hourly=indicators.mobility(df), environment_daily=indicators.environmental_daily(env),
+        frames.update(mobility_hourly=consulta_movilidad(spark, df), environment_daily=indicators.environmental_daily(env),
                       environment_pm25_days=days, environment_alerts=indicators.environmental_alerts(days),
                       station_geography_monthly=indicators.spatial(df), **indicators.iot_activity(df))
         energy = {}

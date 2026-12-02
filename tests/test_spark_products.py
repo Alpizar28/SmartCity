@@ -280,6 +280,17 @@ class SparkEngineTests(unittest.TestCase):
         self.assertEqual(legacy['SP12_congestion'].columns, ['source_day', 'zone_id', 'count', 'sum_load'])
         self.assertEqual(legacy['hourly'].columns, ['source_id', 'measurement_type', 'unit', 'source_day', 'source_year',
             'source_month', 'zone_id', 'local_hour', 'count', 'total_value', 'min', 'max', 'demo_events'])
+        self.assertEqual(legacy['SP02_events'].collect(), [])
+
+    def test_eventos_sql_cuenta_solo_distritos_conocidos(self):
+        rows = [
+            self.observation(1, _id='a', demo_event=True, zone_id='madrid:district:1'),
+            self.observation(2, _id='b', demo_event=True, zone_id='madrid:district:1'),
+            self.observation(3, _id='c', demo_event=True, zone_id=None),
+            self.observation(4, _id='d', demo_event=False, zone_id='madrid:district:2'),
+        ]
+        events = self.job.products(self.observations(rows))['SP02_events'].collect()
+        self.assertEqual([(row.zone_id, row['count']) for row in events], [('madrid:district:1', 2)])
 
     def test_alerts_and_sp10_nulls(self):
         rows = [self.observation(value, source_id='MAD-AIR', measurement_type='MAD-AIR:9', unit='ug/m3', station_id=station,

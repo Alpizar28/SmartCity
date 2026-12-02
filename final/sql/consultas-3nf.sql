@@ -83,7 +83,8 @@ AND NOT EXISTS (
 )
 ORDER BY smartcity.sensors.sensor_id;
 
--- PG08: ranking de zonas con sensores asociados, sin inventar geografía.
+-- PG08: ranking del inventario administrativo sintético por zona.
+-- Cuenta sensores de la semilla, no lecturas observadas ni actividad real.
 WITH zone_counts AS (
     SELECT
         smartcity.zones.zone_id,
@@ -103,7 +104,8 @@ SELECT
     zone_counts.zone_id,
     zone_counts.name,
     zone_counts.sensor_count,
-    DENSE_RANK() OVER (ORDER BY zone_counts.sensor_count DESC) AS zone_rank
+    DENSE_RANK() OVER (ORDER BY zone_counts.sensor_count DESC) AS zone_rank,
+    'inventario administrativo sintético'::text AS alcance
 FROM zone_counts
 ORDER BY zone_rank, zone_counts.zone_id;
 
